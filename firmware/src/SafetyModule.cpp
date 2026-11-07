@@ -1,105 +1,101 @@
 #include "SafetyModule.h"
-#include <math.h>
 
-namespace {
-// Deliberately conservative demo thresholds; validate on the cane and tune.
-constexpr float FALL_FREEFALL_MAX_G = 0.55f;
-constexpr float FALL_IMPACT_MIN_G = 1.80f;
-constexpr float FALL_TILT_DEGREES = 60.0f;
-constexpr float FALL_TILT_RESET_DEGREES = 45.0f;
-constexpr uint32_t FALL_CONFIRM_MS = 600;
-constexpr uint32_t IMPACT_MEMORY_MS = 3000;
-}
-
-void SafetyModule::begin(bool buttonPressed, uint32_t nowMs) {
+void SafetyModule::begin(bool rawPinLow, uint32_t nowMs) {
   initialized_ = true;
-  rawPressed_ = stablePressed_ = buttonPressed;
-  rawChangedAt_ = nowMs;
-  pressedAt_ = nowMs;
+  rawPinLow_ = lastRawPinLow_ = rawPinLow;
+  buttonPressed_ = rawPinLow;
+  lastDebounceMs_ = nowMs;
+  pressStartMs_ = nowMs;
+  longPressHandled_ = false;
+
+  fallAlarm_ = false;
+  rescueAlarm_ = false;
+  fallAcknowledged_ = false;
+  fallStartMs_ = 0;
+
+  eventHead_ = 0;
+  eventTail_ = 0;
+  eventCount_ = 0;
 }
 
 void SafetyModule::emit(SafetyEventType type, uint32_t nowMs) {
-  // One-slot queue: don't overwrite an event that the publisher hasn't read.
-  if (eventPending_) return;
-  queuedEvent_ = {type, nowMs};
-  eventPending_ = true;
+  if (eventCount_ >= MAX_EVENTS) {
+    // Drop oldest to avoid overflow
+    eventHead_ = (eventHead_ + 1) % MAX_EVENTS;
+    eventCount_--;
+  }
+  eventQueue_[eventTail_] = {type, nowMs};
+  eventTail_ = (eventTail_ + 1) % MAX_EVENTS;
+  eventCount_++;
 }
 
 bool SafetyModule::popEvent(SafetyEvent& event) {
-  if (!eventPending_) return false;
-  event = queuedEvent_;
-  eventPending_ = false;
+  if (eventCount_ == 0) return false;
+  event = eventQueue_[eventHead_];
+  eventHead_ = (eventHead_ + 1) % MAX_EVENTS;
+  eventCount_--;
   return true;
 }
 
-void SafetyModule::setButton(bool pressed, uint32_t nowMs) {
-  if (pressed == rawPressed_) return;
-  rawPressed_ = pressed;
-  rawChangedAt_ = nowMs;
+size_t SafetyModule::queuedEventCount() const {
+  return eventCount_;
 }
 
-void SafetyModule::update(bool buttonPressed, float accelerationG,
-                          float tiltDegrees, uint32_t nowMs) {
-  if (!initialized_) begin(buttonPressed, nowMs);
-  setButton(buttonPressed, nowMs);
-  if (rawPressed_ != stablePressed_ && nowMs - rawChangedAt_ >= BUTTON_DEBOUNCE_MS) {
-    stablePressed_ = rawPressed_;
-    if (stablePressed_) {
-      pressedAt_ = nowMs;
-      holdHandled_ = false;
-      if (fallState_ == FallState::SUSPECTED &&
-          nowMs - suspectedAt_ < CANCEL_WINDOW_MS) {
-        fallState_ = FallState::NORMAL;
-        fallCandidate_ = false;
-        impactSeen_ = false;
-        lastImpactAt_ = 0;
-        holdHandled_ = true;
-        beepUntil_ = nowMs + ALERT_BEEP_MS;
-        emit(SafetyEventType::CANCEL, nowMs);
+void SafetyModule::update(bool rawPinLow, float tiltDegrees, uint32_t nowMs) {
+  if (!initialized_) {
+    begin(rawPinLow, nowMs);
+  }
+
+  // 1. Debounce and Button State Machine (V2 logic: LOW = pressed)
+  if (rawPinLow != lastRawPinLow_) {
+    lastDebounceMs_ = nowMs;
+    lastRawPinLow_ = rawPinLow;
+  }
+
+  if (nowMs - lastDebounceMs_ >= BUTTON_DEBOUNCE_MS) {
+    if (rawPinLow != buttonPressed_) {
+      buttonPressed_ = rawPinLow;
+
+      if (buttonPressed_) {
+        // Just pressed
+        pressStartMs_ = nowMs;
+        longPressHandled_ = false;
+      } else {
+        // Just released
+        if (!longPressHandled_) {
+          if (fallAlarm_ || rescueAlarm_) {
+            fallAlarm_ = false;
+            rescueAlarm_ = false;
+            fallAcknowledged_ = true;
+            emit(SafetyEventType::CANCEL, nowMs);
+          }
+        }
       }
     }
   }
 
-  if (stablePressed_ && !holdHandled_ && fallState_ == FallState::NORMAL &&
-      nowMs - pressedAt_ >= SOS_HOLD_MS) {
-    holdHandled_ = true;
-    beepUntil_ = nowMs + ALERT_BEEP_MS;
+  // Long press check (>= 5000ms hold -> RESCUE SOS)
+  if (buttonPressed_ && !longPressHandled_ && (nowMs - pressStartMs_ >= SOS_HOLD_MS)) {
+    longPressHandled_ = true;
+    rescueAlarm_ = true;
+    fallAlarm_ = false;
     emit(SafetyEventType::SOS, nowMs);
   }
 
-  const bool impact = accelerationG <= FALL_FREEFALL_MAX_G ||
-                      accelerationG >= FALL_IMPACT_MIN_G;
-  if (impact) {
-    impactSeen_ = true;
-    lastImpactAt_ = nowMs;
-  }
-  const bool recentImpact = impactSeen_ && nowMs - lastImpactAt_ <= IMPACT_MEMORY_MS;
-  const float tilt = fabsf(tiltDegrees);
-
-  if (fallState_ == FallState::NORMAL) {
-    // Impacts are brief. Latch one, then confirm a stable tilted orientation
-    // using subsequent near-gravity samples from the MPU6050.
-    if (recentImpact && tilt >= FALL_TILT_DEGREES && !fallCandidate_) {
-      fallCandidate_ = true;
-      suspectedAt_ = nowMs;
+  // 2. Fall Detection State Machine (V2 logic)
+  // Cane returns upright (< 45 deg) -> unlatch
+  if (tiltDegrees < RESET_ANGLE) {
+    fallStartMs_ = 0;
+    fallAcknowledged_ = false;
+  } else if (tiltDegrees >= FALL_ANGLE && !fallAcknowledged_ && !fallAlarm_ && !rescueAlarm_) {
+    if (fallStartMs_ == 0) {
+      fallStartMs_ = nowMs;
     }
-    if (fallCandidate_ && (!recentImpact || tilt < FALL_TILT_RESET_DEGREES)) {
-      fallCandidate_ = false;
-    } else if (fallCandidate_ && nowMs - suspectedAt_ >= FALL_CONFIRM_MS) {
-      fallState_ = FallState::SUSPECTED;
-      suspectedAt_ = nowMs;
-      beepUntil_ = nowMs + ALERT_BEEP_MS;
-      emit(SafetyEventType::CANE_FALL_SUSPECTED, nowMs);
-    }
-  } else if (fallState_ == FallState::SUSPECTED) {
-    if (nowMs - suspectedAt_ >= CANCEL_WINDOW_MS) {
-      fallState_ = FallState::ALERT;
-      beepUntil_ = nowMs + ALERT_BEEP_MS;
+    if (nowMs - fallStartMs_ >= FALL_TIME_MS) {
+      fallAlarm_ = true;
       emit(SafetyEventType::CANE_FALL_ALERT, nowMs);
     }
+  } else if (tiltDegrees < FALL_ANGLE && !fallAlarm_) {
+    fallStartMs_ = 0;
   }
-
-  // Sound throughout the cancel window and persistent alert; SOS also sounds locally.
-  buzzerOn_ = (stablePressed_ && !holdHandled_) || nowMs < beepUntil_ ||
-              fallState_ == FallState::SUSPECTED || fallState_ == FallState::ALERT;
 }

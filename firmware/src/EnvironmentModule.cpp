@@ -2,15 +2,10 @@
 
 EnvironmentModule::EnvironmentModule()
     : _pinWater(Pin::WATER_ADC),
-      _pinLdr(Pin::LDR_ADC),
+      _pinLdr(Pin::LDR_DO),
       _pinLed(Pin::LED),
       _waterThreshold(1500),
-      _lightOnThreshold(1600),
-      _lightOffThreshold(2100),
-      _lastSampleMs(0),
-      _waterAcc(0),
-      _ldrAcc(0),
-      _sampleCount(0) {
+      _lastSampleMs(0) {
     _currentData.water_detected = false;
     _currentData.light_level = 0;
     _currentData.led_on = false;
@@ -29,49 +24,24 @@ void EnvironmentModule::setWaterThreshold(int threshold) {
     _waterThreshold = threshold;
 }
 
-void EnvironmentModule::setLightThresholds(int onThreshold, int offThreshold) {
-    _lightOnThreshold = onThreshold;
-    _lightOffThreshold = offThreshold;
-}
-
 void EnvironmentModule::update(unsigned long nowMs) {
-    // Chỉ đọc mẫu theo chu kỳ SAMPLE_INTERVAL_MS, hoàn toàn không chặn (non-blocking)
     if (nowMs - _lastSampleMs < SAMPLE_INTERVAL_MS) {
         return;
     }
     _lastSampleMs = nowMs;
 
-    // Đọc ADC từ chân analog
+    // Đọc ADC từ cảm biến nước
     int w = analogRead(_pinWater);
-    int l = analogRead(_pinLdr);
+    // Đọc mức digital từ LDR DO (V2: HIGH = trời tối)
+    int ldrState = digitalRead(_pinLdr);
+    bool dark = (ldrState == HIGH);
 
-    _waterAcc += w;
-    _ldrAcc += l;
-    _sampleCount++;
+    _currentData.raw_water_adc = w;
+    _currentData.light_level = dark ? 1 : 0;
+    _currentData.led_on = dark;
+    _currentData.water_detected = (w >= _waterThreshold);
 
-    if (_sampleCount >= FILTER_SAMPLES) {
-        int avgWater = static_cast<int>(_waterAcc / _sampleCount);
-        int avgLdr = static_cast<int>(_ldrAcc / _sampleCount);
-
-        _waterAcc = 0;
-        _ldrAcc = 0;
-        _sampleCount = 0;
-
-        _currentData.raw_water_adc = avgWater;
-        _currentData.light_level = avgLdr;
-
-        // Phán đoán chạm nước: Khi ADC > ngưỡng nước
-        _currentData.water_detected = (avgWater >= _waterThreshold);
-
-        // Phán đoán bật/tắt đèn với cơ chế trễ Hysteresis
-        if (!_currentData.led_on && avgLdr < _lightOnThreshold) {
-            _currentData.led_on = true;
-            digitalWrite(_pinLed, HIGH);
-        } else if (_currentData.led_on && avgLdr > _lightOffThreshold) {
-            _currentData.led_on = false;
-            digitalWrite(_pinLed, LOW);
-        }
-    }
+    digitalWrite(_pinLed, dark ? HIGH : LOW);
 }
 
 EnvironmentData EnvironmentModule::getData() const {

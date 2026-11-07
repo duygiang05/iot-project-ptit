@@ -1,10 +1,9 @@
 /**
  * Smart Cane IoT - PTIT | Frontend Application Logic
- * Developer: Đạt (PTIT 2026)
- * Conforming to MQTT Contract: docs/MQTT_CONTRACT.md
+ * Conforming to MQTT Contract: docs/MQTT_CONTRACT.md & SMART_CANE_V3_AGENT_TASK.md
  */
 
-// Định nghĩa vị trí mặc định: Học viện Công nghệ Bưu chính Viễn thông (PTIT - Hà Đông)
+// Định nghĩa vị trí mặc định cho chế độ Mô Phỏng (PTIT - Hà Đông)
 const DEFAULT_COORDS = {
   lat: 20.9806,
   lng: 105.7876,
@@ -30,14 +29,13 @@ const state = {
   },
   safety: {
     sos: false,
-    fall_suspected: false,
     fall_alert: false,
-    obstacle_level: "WARNING", // SAFE (>150), WARNING (50-150), DANGER (<50)
-    is_online: true
+    obstacle_level: "SAFE",
+    is_online: false
   },
   geofence: {
     center: [DEFAULT_COORDS.lat, DEFAULT_COORDS.lng],
-    radius: 350, // 350 mét bán kính an toàn
+    radius: 350,
     enabled: true,
     is_outside: false
   },
@@ -77,19 +75,16 @@ function initMap() {
     return;
   }
 
-  // Khởi tạo Leaflet Map
   map = L.map('map-container', {
     zoomControl: true,
     attributionControl: true
-  }).setView([state.telemetry.latitude, state.telemetry.longitude], 16);
+  }).setView([DEFAULT_COORDS.lat, DEFAULT_COORDS.lng], 16);
 
-  // Lớp bản đồ nền OpenStreetMap (Dark CartoDB style hoặc chuẩn OSM)
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors | PTIT Smart Cane'
   }).addTo(map);
 
-  // Tạo Custom Marker Icon cho Gậy
   const customCaneIcon = L.divIcon({
     className: 'custom-cane-marker',
     html: `
@@ -121,13 +116,10 @@ function initMap() {
     iconAnchor: [17, 17]
   });
 
-  caneMarker = L.marker([state.telemetry.latitude, state.telemetry.longitude], {
+  caneMarker = L.marker([DEFAULT_COORDS.lat, DEFAULT_COORDS.lng], {
     icon: customCaneIcon
   }).addTo(map);
 
-  updateMarkerPopup();
-
-  // Hàng rào địa lý an toàn (Geofence Circle)
   geofenceCircle = L.circle(state.geofence.center, {
     color: '#10b981',
     fillColor: '#10b981',
@@ -137,20 +129,25 @@ function initMap() {
     weight: 2
   }).addTo(map);
 
-  // Đường vết di chuyển (Breadcrumbs trail)
   pathPolyline = L.polyline(state.path_history, {
     color: '#06b6d4',
     weight: 3,
     opacity: 0.7,
     dashArray: '4, 6'
   }).addTo(map);
+
+  updateMarkerPopup();
 }
 
 function updateMarkerPopup() {
   if (!caneMarker) return;
   const t = state.telemetry;
   const statusColor = state.safety.sos ? '#ef4444' : (t.water_detected ? '#06b6d4' : '#10b981');
-  const statusText = state.safety.sos ? 'KHẨN CẤP (SOS)' : (t.water_detected ? 'CẢNH BÁO NƯỚC' : 'HOẠT ĐỘNG BÌNH THƯỜNG');
+  const statusText = state.safety.sos ? 'KHẨN CẤP (SOS)' : (state.safety.fall_alert ? 'CẢNH BÁO GẬY ĐỔ' : 'HOẠT ĐỘNG BÌNH THƯỜNG');
+
+  const latText = (t.latitude !== null && t.latitude !== undefined) ? Number(t.latitude).toFixed(5) : 'Chưa có GPS';
+  const lngText = (t.longitude !== null && t.longitude !== undefined) ? Number(t.longitude).toFixed(5) : 'Chưa có GPS';
+  const distText = (t.distance_cm !== null && t.distance_cm !== undefined) ? `${Number(t.distance_cm).toFixed(1)} cm` : 'Chưa xác định';
 
   const popupContent = `
     <div style="font-family: system-ui; min-width: 200px; color: #1e293b;">
@@ -161,22 +158,21 @@ function updateMarkerPopup() {
         <strong>Trạng thái:</strong> <span style="color: ${statusColor}; font-weight: bold;">${statusText}</span>
       </div>
       <div style="font-size: 12px; margin-bottom: 4px;">
-        <strong>Tọa độ:</strong> ${t.latitude.toFixed(5)}, ${t.longitude.toFixed(5)}
+        <strong>Tọa độ:</strong> ${latText}, ${lngText}
       </div>
       <div style="font-size: 12px; margin-bottom: 4px;">
-        <strong>Khoảng cách:</strong> ${t.distance_cm} cm
+        <strong>Khoảng cách:</strong> ${distText}
       </div>
       <div style="font-size: 11px; color: #64748b; margin-top: 6px;">
-        📍 PTIT Hà Đông (Đang cập nhật thời gian thực)
+        ${backendManager.isLive ? 'Dữ liệu thiết bị thật' : '📍 Vị trí Mô Phỏng PTIT'}
       </div>
     </div>
   `;
   caneMarker.bindPopup(popupContent);
 }
 
-// Kiểm tra khoảng cách Haversine (mét) giữa 2 tọa độ
 function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
-  const R = 6371e3; // Bán kính Trái Đất (mét)
+  const R = 6371e3;
   const phi1 = (lat1 * Math.PI) / 180;
   const phi2 = (lat2 * Math.PI) / 180;
   const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
@@ -186,49 +182,34 @@ function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
     Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
     Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
   return R * c;
 }
 
 // ============================================================================
-// HỆ THỐNG ÂM THANH CẢNH BÁO (WEB AUDIO API)
+// ÂM THANH CẢNH BÁO (WEB AUDIO API)
 // ============================================================================
 function playAlarmBeep(type = 'danger') {
   if (!state.config.sound_enabled) return;
-
   try {
-    if (!audioCtx) {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    }
-    if (audioCtx.state === 'suspended') {
-      audioCtx.resume();
-    }
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
 
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
-
     osc.connect(gain);
     gain.connect(audioCtx.destination);
 
     if (type === 'danger') {
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(880, audioCtx.currentTime); // A5
-      osc.frequency.setValueAtTime(440, audioCtx.currentTime + 0.15); // A4
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+      osc.frequency.setValueAtTime(440, audioCtx.currentTime + 0.15);
       gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.35);
       osc.start();
       osc.stop(audioCtx.currentTime + 0.35);
-    } else if (type === 'water') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(600, audioCtx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(300, audioCtx.currentTime + 0.25);
-      gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.25);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.25);
     } else {
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(523.25, audioCtx.currentTime); // C5
+      osc.frequency.setValueAtTime(523.25, audioCtx.currentTime);
       gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
       osc.start();
@@ -261,114 +242,171 @@ function updateUI() {
     }
   } else {
     statusDot.className = 'status-dot offline';
-    statusText.textContent = 'MẤT KẾT NỐI (LWT)';
+    statusText.textContent = backendManager.isLive ? 'MẤT KẾT NỐI (OFFLINE)' : 'MÔ PHỎNG NỘI BỘ';
   }
 
-  const now = new Date();
-  lastSync.textContent = now.toLocaleTimeString('vi-VN');
+  if (t.timestamp) {
+    try {
+      const dt = new Date(t.timestamp);
+      lastSync.textContent = dt.toLocaleTimeString('vi-VN');
+    } catch (e) {
+      lastSync.textContent = '--:--:--';
+    }
+  }
 
-  // 2. Banner Cảnh Báo Khẩn Cấp (Emergency Banner)
+  // 2. Banner Cảnh Báo Khẩn Cấp
   const emergencyBanner = document.getElementById('emergency-banner');
   const emergencyTitle = document.getElementById('emergency-title');
   const emergencyDesc = document.getElementById('emergency-desc');
 
   if (s.sos) {
     emergencyBanner.classList.add('active');
+    emergencyBanner.style.background = '';
     emergencyTitle.textContent = '🚨 BÁO ĐỘNG KHẨN CẤP: NÚT SOS ĐÃ NHẤN!';
-    emergencyDesc.textContent = `Người dùng đã kích hoạt nút SOS khẩn cấp tại tọa độ (${t.latitude.toFixed(5)}, ${t.longitude.toFixed(5)}). Hệ thống đã tự động gửi tin nhắn Telegram tới người thân!`;
+    emergencyDesc.textContent = 'Người dùng đã nhấn giữ nút SOS khẩn cấp (5 giây). Hệ thống đã ghi nhận cảnh báo trên hệ thống!';
     playAlarmBeep('danger');
   } else if (s.fall_alert) {
     emergencyBanner.classList.add('active');
-    emergencyTitle.textContent = '⚠️ CẢNH BÁO: GẬY BỊ NGÃ / RƠI ĐỔ!';
-    emergencyDesc.textContent = 'Cảm biến MPU6050 phát hiện gậy nghiêng đổ bất thường trong hơn 10 giây mà không được hủy. Vui lòng kiểm tra ngay!';
+    emergencyBanner.style.background = '';
+    emergencyTitle.textContent = '⚠️ CẢNH BÁO: NGHI NGỜ GẬY BỊ NGÃ / ĐỔ!';
+    emergencyDesc.textContent = 'Cảm biến MPU6050 phát hiện gậy nghiêng ≥65° liên tục hơn 2 giây. Còi báo động liên tục đã kích hoạt trên gậy!';
     playAlarmBeep('danger');
-  } else if (t.water_detected) {
+  } else if (t.water_detected === true) {
     emergencyBanner.classList.add('active');
     emergencyBanner.style.background = 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)';
     emergencyTitle.textContent = '💧 CẢNH BÁO MÔI TRƯỜNG: TIẾP XÚC NƯỚC!';
-    emergencyDesc.textContent = `Đầu dò gậy đã chạm mực nước sâu / vũng nước (ADC = ${t.water_adc}). Rung cảnh báo trên thân gậy đang được kích hoạt!`;
+    emergencyDesc.textContent = `Đầu dò cảm biến nước phát hiện tiếp xúc chất lỏng!`;
     playAlarmBeep('water');
   } else {
     emergencyBanner.classList.remove('active');
     emergencyBanner.style.background = '';
   }
 
-  // 3. Card 1: Khoảng Cách Vật Cản
+  // 3. Card 1: Khoảng Cách Vật Cản (HC-SR04 V2 Logic)
   const valDistance = document.getElementById('val-distance');
   const barDistance = document.getElementById('bar-distance');
   const badgeDistance = document.getElementById('badge-distance');
   const noteDistance = document.getElementById('note-distance');
 
-  valDistance.textContent = t.distance_cm.toFixed(1);
-  const distPercent = Math.min(100, Math.max(5, (t.distance_cm / 200) * 100));
-  barDistance.style.width = `${distPercent}%`;
-
-  if (t.distance_cm < 50) {
-    s.obstacle_level = "DANGER";
-    barDistance.className = "progress-bar progress-danger";
-    badgeDistance.className = "state-badge danger";
-    badgeDistance.textContent = "NGUY HIỂM (<50cm)";
-    noteDistance.textContent = "Mô-tơ rung LIÊN TỤC (Mức 3)";
-  } else if (t.distance_cm <= 150) {
-    s.obstacle_level = "WARNING";
-    barDistance.className = "progress-bar progress-warning";
-    badgeDistance.className = "state-badge warning";
-    badgeDistance.textContent = "CẢNH BÁO (50-150cm)";
-    noteDistance.textContent = "Mô-tơ rung NGẮT QUÃNG (Mức 2)";
+  if (t.distance_cm === null || t.distance_cm === undefined) {
+    valDistance.textContent = '--';
+    barDistance.style.width = '0%';
+    badgeDistance.className = 'state-badge';
+    badgeDistance.textContent = 'CHƯA XÁC ĐỊNH';
+    noteDistance.textContent = 'Không có vật cản / Timeout';
   } else {
-    s.obstacle_level = "SAFE";
-    barDistance.className = "progress-bar progress-safe";
-    badgeDistance.className = "state-badge safe";
-    badgeDistance.textContent = "AN TOÀN (>150cm)";
-    noteDistance.textContent = "Mô-tơ KHÔNG RUNG (Mức 1)";
+    const dist = Number(t.distance_cm);
+    valDistance.textContent = dist.toFixed(1);
+    const distPercent = Math.min(100, Math.max(5, (dist / 200) * 100));
+    barDistance.style.width = `${distPercent}%`;
+
+    if (dist < 50.0) {
+      s.obstacle_level = "DANGER";
+      barDistance.className = "progress-bar progress-danger";
+      badgeDistance.className = "state-badge danger";
+      badgeDistance.textContent = "NGUY HIỂM (<50cm)";
+      noteDistance.textContent = "Còi cảnh báo 1s ON / 1s OFF";
+    } else {
+      s.obstacle_level = "SAFE";
+      barDistance.className = "progress-bar progress-safe";
+      badgeDistance.className = "state-badge safe";
+      badgeDistance.textContent = "AN TOÀN (≥50cm)";
+      noteDistance.textContent = "Còi im lặng";
+    }
   }
 
-  // 4. Card 2: Cảm biến Nước (Water Sensor - Module của Đạt)
+  // 4. Card 2: Cảm biến Nước (Water Sensor)
   const valWater = document.getElementById('val-water');
   const valWaterAdc = document.getElementById('val-water-adc');
   const badgeWater = document.getElementById('badge-water');
   const barWater = document.getElementById('bar-water');
 
-  valWaterAdc.textContent = `${t.water_adc} / 4095`;
-  const waterPercent = Math.min(100, (t.water_adc / 4095) * 100);
-  barWater.style.width = `${waterPercent}%`;
-
-  if (t.water_detected) {
-    valWater.textContent = "CHẠM NƯỚC";
-    valWater.style.color = "#38bdf8";
-    badgeWater.className = "state-badge danger";
-    badgeWater.textContent = "⚠️ PHÁT HIỆN NƯỚC";
-    barWater.className = "progress-bar progress-danger";
+  if (backendManager.isLive) {
+    if (t.water_detected === null || t.water_detected === undefined) {
+      valWater.textContent = "CHƯA XÁC ĐỊNH";
+      valWater.style.color = "#94a3b8";
+      badgeWater.className = "state-badge";
+      badgeWater.textContent = "Chưa hiệu chuẩn";
+      barWater.style.width = "0%";
+      valWaterAdc.textContent = "ADC: Chưa hiệu chuẩn";
+    } else if (t.water_detected === true) {
+      valWater.textContent = "CHẠM NƯỚC";
+      valWater.style.color = "#38bdf8";
+      badgeWater.className = "state-badge danger";
+      badgeWater.textContent = "⚠️ PHÁT HIỆN NƯỚC";
+      barWater.className = "progress-bar progress-danger";
+      barWater.style.width = "100%";
+      valWaterAdc.textContent = "Tiếp xúc nước";
+    } else {
+      valWater.textContent = "KHÔ RÁO";
+      valWater.style.color = "#f8fafc";
+      badgeWater.className = "state-badge safe";
+      badgeWater.textContent = "✓ AN TOÀN";
+      barWater.className = "progress-bar progress-cyan";
+      barWater.style.width = "10%";
+      valWaterAdc.textContent = "Khô ráo";
+    }
   } else {
-    valWater.textContent = "KHÔ RÁO";
-    valWater.style.color = "#f8fafc";
-    badgeWater.className = "state-badge safe";
-    badgeWater.textContent = "✓ AN TOÀN";
-    barWater.className = "progress-bar progress-cyan";
+    // Simulation mode
+    valWaterAdc.textContent = `${t.water_adc} / 4095`;
+    const waterPercent = Math.min(100, (t.water_adc / 4095) * 100);
+    barWater.style.width = `${waterPercent}%`;
+    if (t.water_detected) {
+      valWater.textContent = "CHẠM NƯỚC";
+      valWater.style.color = "#38bdf8";
+      badgeWater.className = "state-badge danger";
+      badgeWater.textContent = "⚠️ PHÁT HIỆN NƯỚC";
+      barWater.className = "progress-bar progress-danger";
+    } else {
+      valWater.textContent = "KHÔ RÁO";
+      valWater.style.color = "#f8fafc";
+      badgeWater.className = "state-badge safe";
+      badgeWater.textContent = "✓ AN TOÀN";
+      barWater.className = "progress-bar progress-cyan";
+    }
   }
 
-  // 5. Card 3: Ánh Sáng & Đèn LED (LDR & LED - Module của Đạt)
+  // 5. Card 3: Ánh Sáng & Đèn LED (LDR DO & LED)
   const valLight = document.getElementById('val-light');
   const valLightPercent = document.getElementById('val-light-percent');
   const badgeLed = document.getElementById('badge-led');
   const barLight = document.getElementById('bar-light');
   const ledIndicator = document.getElementById('led-indicator-text');
 
-  valLight.textContent = t.light_level;
-  const lightPct = Math.round((t.light_level / 4095) * 100);
-  valLightPercent.textContent = `(${lightPct}%)`;
-  barLight.style.width = `${lightPct}%`;
-
-  if (t.led_on) {
-    badgeLed.className = "state-badge warning";
-    badgeLed.innerHTML = "💡 ĐANG BẬT (TỐI)";
-    ledIndicator.textContent = "LED sáng tự động (Trời tối)";
-    ledIndicator.style.color = "#f59e0b";
+  if (backendManager.isLive) {
+    valLightPercent.textContent = "DO";
+    if (t.light_level === 1 || t.led_on) {
+      valLight.textContent = "TỐI (1)";
+      barLight.style.width = "100%";
+      badgeLed.className = "state-badge warning";
+      badgeLed.innerHTML = "💡 ĐANG BẬT (TỐI)";
+      ledIndicator.textContent = "LED sáng tự động (Trời tối)";
+      ledIndicator.style.color = "#f59e0b";
+    } else {
+      valLight.textContent = "SÁNG (0)";
+      barLight.style.width = "0%";
+      badgeLed.className = "state-badge safe";
+      badgeLed.innerHTML = "🌙 ĐANG TẮT (SÁNG)";
+      ledIndicator.textContent = "LED tắt (Đủ sáng)";
+      ledIndicator.style.color = "#94a3b8";
+    }
   } else {
-    badgeLed.className = "state-badge safe";
-    badgeLed.innerHTML = "🌙 ĐANG TẮT (SÁNG)";
-    ledIndicator.textContent = "LED tắt (Đủ sáng)";
-    ledIndicator.style.color = "#94a3b8";
+    valLight.textContent = t.light_level;
+    const lightPct = Math.round((t.light_level / 4095) * 100);
+    valLightPercent.textContent = `(${lightPct}%)`;
+    barLight.style.width = `${lightPct}%`;
+
+    if (t.led_on) {
+      badgeLed.className = "state-badge warning";
+      badgeLed.innerHTML = "💡 ĐANG BẬT (TỐI)";
+      ledIndicator.textContent = "LED sáng tự động (Trời tối)";
+      ledIndicator.style.color = "#f59e0b";
+    } else {
+      badgeLed.className = "state-badge safe";
+      badgeLed.innerHTML = "🌙 ĐANG TẮT (SÁNG)";
+      ledIndicator.textContent = "LED tắt (Đủ sáng)";
+      ledIndicator.style.color = "#94a3b8";
+    }
   }
 
   // 6. Card 4: Gia tốc MPU6050 & SOS
@@ -381,13 +419,13 @@ function updateUI() {
     valSafety.style.color = "#ef4444";
     badgeSafety.className = "state-badge danger";
     badgeSafety.textContent = "KHẨN CẤP";
-    noteSafety.textContent = "Nút bấm SOS đang giữ";
+    noteSafety.textContent = "Còi cứu hộ liên tục";
   } else if (s.fall_alert) {
     valSafety.textContent = "GẬY ĐỔ";
     valSafety.style.color = "#f59e0b";
     badgeSafety.className = "state-badge warning";
-    badgeSafety.textContent = "CẢNH BÁO NGÃ";
-    noteSafety.textContent = "Còi đếm ngược đã kích hoạt";
+    badgeSafety.textContent = "CẢNH BÁO GẬY ĐỔ";
+    noteSafety.textContent = "Nghiêng ≥65° (>2s)";
   } else {
     valSafety.textContent = "ỔN ĐỊNH";
     valSafety.style.color = "#f8fafc";
@@ -401,59 +439,76 @@ function updateUI() {
   const valBatteryVolt = document.getElementById('val-battery-volt');
   const barBattery = document.getElementById('bar-battery');
 
-  valBattery.textContent = `${t.battery_percent}%`;
-  valBatteryVolt.textContent = `${t.battery_voltage.toFixed(2)} V`;
-  barBattery.style.width = `${t.battery_percent}%`;
-
-  if (t.battery_percent < 20) {
-    barBattery.className = "progress-bar progress-danger";
-  } else if (t.battery_percent < 50) {
-    barBattery.className = "progress-bar progress-warning";
+  if (backendManager.isLive && (t.battery_voltage === null || t.battery_voltage === undefined)) {
+    valBattery.textContent = "--";
+    valBatteryVolt.textContent = "Chưa kết nối";
+    barBattery.style.width = "0%";
+    barBattery.className = "progress-bar";
   } else {
+    const volt = t.battery_voltage !== null ? Number(t.battery_voltage) : 4.12;
+    valBattery.textContent = `${t.battery_percent || 94}%`;
+    valBatteryVolt.textContent = `${volt.toFixed(2)} V`;
+    barBattery.style.width = `${t.battery_percent || 94}%`;
     barBattery.className = "progress-bar progress-safe";
   }
 
-  // 8. Cập nhật vị trí bản đồ Leaflet & Geofence
+  // 8. Bản đồ Leaflet & GPS
+  const badgeGeofence = document.getElementById('badge-geofence');
+  const geofenceDistText = document.getElementById('geofence-dist-text');
+
   if (map && caneMarker) {
-    const newLatLng = [t.latitude, t.longitude];
-    caneMarker.setLatLng(newLatLng);
-    updateMarkerPopup();
+    const hasValidGps = Boolean(t.gps_valid) && t.latitude !== null && t.longitude !== null;
 
-    // Kiểm tra Hàng rào ảo Geofence
-    const distFromCenter = calculateDistanceMeters(
-      state.geofence.center[0],
-      state.geofence.center[1],
-      t.latitude,
-      t.longitude
-    );
+    if (backendManager.isLive && !hasValidGps) {
+      // Live mode without valid GPS -> hide marker and indicate clearly
+      if (map.hasLayer(caneMarker)) map.removeLayer(caneMarker);
+      if (geofenceCircle && map.hasLayer(geofenceCircle)) map.removeLayer(geofenceCircle);
+      if (pathPolyline && map.hasLayer(pathPolyline)) map.removeLayer(pathPolyline);
 
-    const badgeGeofence = document.getElementById('badge-geofence');
-    const geofenceDistText = document.getElementById('geofence-dist-text');
-
-    if (distFromCenter > state.geofence.radius) {
-      state.geofence.is_outside = true;
-      geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444' });
-      badgeGeofence.className = 'state-badge danger';
-      badgeGeofence.textContent = '⚠️ NGOÀI VÙNG';
-      geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m (Vượt ngưỡng ${state.geofence.radius}m)`;
+      badgeGeofence.className = 'state-badge';
+      badgeGeofence.textContent = 'CHƯA CÓ GPS';
+      geofenceDistText.textContent = 'Chưa có tín hiệu GPS (chưa gắn phần cứng)';
     } else {
-      state.geofence.is_outside = false;
-      geofenceCircle.setStyle({ color: '#10b981', fillColor: '#10b981' });
-      badgeGeofence.className = 'state-badge safe';
-      badgeGeofence.textContent = '✓ TRONG VÙNG AN TOÀN';
-      geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m / ${state.geofence.radius}m`;
-    }
+      // Simulation or valid GPS
+      const lat = (t.latitude !== null && t.latitude !== undefined) ? Number(t.latitude) : DEFAULT_COORDS.lat;
+      const lng = (t.longitude !== null && t.longitude !== undefined) ? Number(t.longitude) : DEFAULT_COORDS.lng;
+      const newLatLng = [lat, lng];
 
-    // Cập nhật đường lịch sử vết di chuyển
-    const lastPoint = state.path_history[state.path_history.length - 1];
-    if (!lastPoint || lastPoint[0] !== t.latitude || lastPoint[1] !== t.longitude) {
-      state.path_history.push(newLatLng);
-      if (state.path_history.length > 20) state.path_history.shift();
-      pathPolyline.setLatLngs(state.path_history);
+      if (!map.hasLayer(caneMarker)) caneMarker.addTo(map);
+      caneMarker.setLatLng(newLatLng);
+      updateMarkerPopup();
+
+      if (state.config.geofence_visible && geofenceCircle && !map.hasLayer(geofenceCircle)) {
+        geofenceCircle.addTo(map);
+      }
+      if (state.config.path_visible && pathPolyline && !map.hasLayer(pathPolyline)) {
+        pathPolyline.addTo(map);
+      }
+
+      const distFromCenter = calculateDistanceMeters(
+        state.geofence.center[0],
+        state.geofence.center[1],
+        lat,
+        lng
+      );
+
+      if (distFromCenter > state.geofence.radius) {
+        state.geofence.is_outside = true;
+        if (geofenceCircle) geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444' });
+        badgeGeofence.className = 'state-badge danger';
+        badgeGeofence.textContent = '⚠️ NGOÀI VÙNG';
+        geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m (Vượt ngưỡng ${state.geofence.radius}m)`;
+      } else {
+        state.geofence.is_outside = false;
+        if (geofenceCircle) geofenceCircle.setStyle({ color: '#10b981', fillColor: '#10b981' });
+        badgeGeofence.className = 'state-badge safe';
+        badgeGeofence.textContent = '✓ TRONG VÙNG AN TOÀN';
+        geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m / ${state.geofence.radius}m`;
+      }
     }
   }
 
-  // Cập nhật JSON Output Box
+  // 9. Cập nhật JSON Output Box
   const jsonBox = document.getElementById('json-preview');
   if (jsonBox) {
     const exportTelemetry = {
@@ -461,14 +516,14 @@ function updateUI() {
       timestamp: t.timestamp,
       distance_cm: t.distance_cm,
       water_detected: t.water_detected,
-      water_adc: t.water_adc,
+      water_adc: backendManager.isLive ? null : t.water_adc,
       light_level: t.light_level,
       led_on: t.led_on,
       latitude: t.latitude,
       longitude: t.longitude,
       gps_valid: t.gps_valid,
       battery_voltage: t.battery_voltage,
-      status: s.sos ? "SOS_ALERT" : (t.water_detected ? "WATER_WARNING" : t.status)
+      status: s.sos ? "SOS_ALERT" : (s.fall_alert ? "FALL_ALERT" : t.status)
     };
     jsonBox.textContent = JSON.stringify(exportTelemetry, null, 2);
   }
@@ -477,10 +532,10 @@ function updateUI() {
 // ============================================================================
 // HỆ THỐNG GHI LOG SỰ KIỆN (REAL-TIME EVENT LOG)
 // ============================================================================
-function addEventLog(type, title, description, category = 'info') {
+function addEventLog(type, title, description, category = 'info', eventTime = null) {
   const event = {
-    id: 'evt-' + Date.now().toString(36),
-    time: new Date().toLocaleTimeString('vi-VN'),
+    id: 'evt-' + Date.now().toString(36) + '-' + Math.random().toString(36).substr(2, 4),
+    time: eventTime || new Date().toLocaleTimeString('vi-VN'),
     type,
     title,
     description,
@@ -489,7 +544,6 @@ function addEventLog(type, title, description, category = 'info') {
 
   state.events.unshift(event);
   if (state.events.length > 50) state.events.pop();
-
   renderEventList();
 }
 
@@ -497,8 +551,8 @@ function renderEventList() {
   const container = document.getElementById('event-list-container');
   if (!container) return;
 
-  const filtered = activeFilter === 'all' 
-    ? state.events 
+  const filtered = activeFilter === 'all'
+    ? state.events
     : state.events.filter(e => e.category === activeFilter);
 
   if (filtered.length === 0) {
@@ -533,10 +587,14 @@ function renderEventList() {
 }
 
 // ============================================================================
-// BỘ GIẢ LẬP KỊCH BẢN (SCENARIO SIMULATOR)
+// BỘ GIẢ LẬP KỊCH BẢN (CHỈ DÙNG TRONG CHẾ ĐỘ SIMULATION)
 // ============================================================================
 function applyScenario(scenarioId) {
-  // Highlight nút được chọn
+  if (backendManager.isLive) {
+    alert("Hệ thống đang chạy ở chế độ LIVE từ thiết bị thật. Vui lòng chuyển sang chế độ Mô Phỏng nếu muốn thử kịch bản giả lập!");
+    return;
+  }
+
   document.querySelectorAll('.btn-sim-preset').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.scenario === scenarioId);
   });
@@ -553,6 +611,7 @@ function applyScenario(scenarioId) {
       t.led_on = false;
       t.latitude = DEFAULT_COORDS.lat;
       t.longitude = DEFAULT_COORDS.lng;
+      t.gps_valid = true;
       s.sos = false;
       s.fall_alert = false;
       s.is_online = true;
@@ -566,7 +625,7 @@ function applyScenario(scenarioId) {
       s.sos = false;
       s.fall_alert = false;
       s.is_online = true;
-      addEventLog('OBSTACLE_DANGER', 'Vật Cản Rất Gần (<50cm)', 'Mô tơ kích hoạt rung liên tục mức 3 cảnh báo va chạm', 'danger');
+      addEventLog('OBSTACLE_DANGER', 'Vật Cản Gần (<50cm)', 'Còi kêu ngắt quãng 1s ON / 1s OFF cảnh báo va chạm', 'danger');
       break;
 
     case 'water_warning':
@@ -587,34 +646,32 @@ function applyScenario(scenarioId) {
       s.sos = false;
       s.fall_alert = false;
       s.is_online = true;
-      addEventLog('NIGHT_MODE', 'Trời Tối - Bật Đèn LED', 'LDR giảm dưới 1600 ADC -> Tự động bật đèn LED trắng an toàn', 'environment');
+      addEventLog('NIGHT_MODE', 'Trời Tối - Bật Đèn LED', 'LDR DO kích hoạt -> Tự động bật đèn LED an toàn', 'environment');
       break;
 
     case 'sos_emergency':
       s.sos = true;
       s.fall_alert = false;
       s.is_online = true;
-      addEventLog('SOS_EVENT', 'BÁO ĐỘNG SOS KHẨN CẤP', 'Người khiếm thị nhấn giữ nút SOS 3 giây gọi trợ giúp', 'danger');
+      addEventLog('SOS_EVENT', 'BÁO ĐỘNG SOS KHẨN CẤP', 'Người dùng nhấn giữ nút SOS 5 giây gọi trợ giúp', 'danger');
       break;
 
     case 'cane_fall':
       s.sos = false;
       s.fall_alert = true;
       s.is_online = true;
-      addEventLog('CANE_FALL', 'Nghi Ngờ Gậy Bị Ngã / Đổ', 'Góc nghiêng MPU6050 vượt ngưỡng, còi đếm lùi kích hoạt', 'warning');
+      addEventLog('CANE_FALL', 'Nghi Ngờ Gậy Bị Ngã / Đổ', 'Góc nghiêng gậy ≥65° liên tục hơn 2 giây', 'warning');
       break;
 
     case 'geofence_out':
-      // Dịch chuyển ra ngoài bán kính 350m
       t.latitude = DEFAULT_COORDS.lat + 0.0055;
       t.longitude = DEFAULT_COORDS.lng + 0.0055;
+      t.gps_valid = true;
       s.sos = false;
       s.fall_alert = false;
       s.is_online = true;
-      addEventLog('GEOFENCE_ALERT', 'Rời Khỏi Vùng An Toàn', 'Vị trí gậy đã vượt quá bán kính bảo vệ 350m xung quanh PTIT', 'warning');
-      if (map) {
-        map.panTo([t.latitude, t.longitude]);
-      }
+      addEventLog('GEOFENCE_ALERT', 'Rời Khỏi Vùng An Toàn', 'Vị trí gậy đã vượt quá bán kính bảo vệ 350m', 'warning');
+      if (map) map.panTo([t.latitude, t.longitude]);
       break;
 
     case 'offline':
@@ -623,7 +680,6 @@ function applyScenario(scenarioId) {
       break;
   }
 
-  // Cập nhật lại các thanh trượt điều khiển thủ công
   syncSlidersFromState();
   updateUI();
 }
@@ -639,33 +695,32 @@ function syncSlidersFromState() {
   const chkSos = document.getElementById('chk-sos');
   const chkLed = document.getElementById('chk-led');
 
-  if (sliderDist) sliderDist.value = t.distance_cm;
-  if (sliderWater) sliderWater.value = t.water_adc;
-  if (sliderLight) sliderLight.value = t.light_level;
-  if (chkWater) chkWater.checked = t.water_detected;
+  if (sliderDist) sliderDist.value = (t.distance_cm !== null && t.distance_cm !== undefined) ? t.distance_cm : 50;
+  if (sliderWater) sliderWater.value = t.water_adc || 300;
+  if (sliderLight) sliderLight.value = t.light_level || 0;
+  if (chkWater) chkWater.checked = Boolean(t.water_detected);
   if (chkSos) chkSos.checked = s.sos;
   if (chkLed) chkLed.checked = t.led_on;
 
-  document.getElementById('lbl-slider-dist').textContent = `${t.distance_cm} cm`;
-  document.getElementById('lbl-slider-water').textContent = `${t.water_adc} ADC`;
-  document.getElementById('lbl-slider-light').textContent = `${t.light_level} ADC`;
+  if (document.getElementById('lbl-slider-dist')) {
+    document.getElementById('lbl-slider-dist').textContent = (t.distance_cm !== null) ? `${Number(t.distance_cm).toFixed(1)} cm` : '--';
+  }
 }
 
 // ============================================================================
-// LẮNG NGHE SỰ KIỆN GIAO DIỆN (EVENT LISTENERS)
+// LẮNG NGHE SỰ KIỆN GIAO DIỆN
 // ============================================================================
 function setupEventListeners() {
-  // Preset buttons
   document.querySelectorAll('.btn-sim-preset').forEach(btn => {
     btn.addEventListener('click', () => {
       applyScenario(btn.dataset.scenario);
     });
   });
 
-  // Slider Khoảng cách
   const sliderDist = document.getElementById('slider-dist');
   if (sliderDist) {
     sliderDist.addEventListener('input', (e) => {
+      if (backendManager.isLive) return;
       const val = parseFloat(e.target.value);
       state.telemetry.distance_cm = val;
       document.getElementById('lbl-slider-dist').textContent = `${val.toFixed(1)} cm`;
@@ -673,10 +728,10 @@ function setupEventListeners() {
     });
   }
 
-  // Slider Cảm biến Nước ADC
   const sliderWater = document.getElementById('slider-water');
   if (sliderWater) {
     sliderWater.addEventListener('input', (e) => {
+      if (backendManager.isLive) return;
       const val = parseInt(e.target.value);
       state.telemetry.water_adc = val;
       state.telemetry.water_detected = val >= 1500;
@@ -686,35 +741,25 @@ function setupEventListeners() {
     });
   }
 
-  // Slider Cảm biến Ánh Sáng ADC
   const sliderLight = document.getElementById('slider-light');
   if (sliderLight) {
     sliderLight.addEventListener('input', (e) => {
+      if (backendManager.isLive) return;
       const val = parseInt(e.target.value);
       state.telemetry.light_level = val;
-      // Auto Hysteresis simulation
-      if (val < 1600) {
-        state.telemetry.led_on = true;
-      } else if (val > 2100) {
-        state.telemetry.led_on = false;
-      }
+      state.telemetry.led_on = (val < 1600);
       document.getElementById('lbl-slider-light').textContent = `${val} ADC`;
       document.getElementById('chk-led').checked = state.telemetry.led_on;
       updateUI();
     });
   }
 
-  // Checkboxes thủ công
   const chkWater = document.getElementById('chk-water');
   if (chkWater) {
     chkWater.addEventListener('change', (e) => {
+      if (backendManager.isLive) return;
       state.telemetry.water_detected = e.target.checked;
       state.telemetry.water_adc = e.target.checked ? 2800 : 350;
-      document.getElementById('slider-water').value = state.telemetry.water_adc;
-      document.getElementById('lbl-slider-water').textContent = `${state.telemetry.water_adc} ADC`;
-      if (e.target.checked) {
-        addEventLog('WATER_MANUAL', 'Bật cảnh báo nước thủ công', 'Người dùng gạt công tắc nước', 'water');
-      }
       updateUI();
     });
   }
@@ -722,10 +767,8 @@ function setupEventListeners() {
   const chkSos = document.getElementById('chk-sos');
   if (chkSos) {
     chkSos.addEventListener('change', (e) => {
+      if (backendManager.isLive) return;
       state.safety.sos = e.target.checked;
-      if (e.target.checked) {
-        addEventLog('SOS_MANUAL', 'Bật SOS thủ công', 'Gạt công tắc SOS khẩn cấp', 'danger');
-      }
       updateUI();
     });
   }
@@ -733,32 +776,34 @@ function setupEventListeners() {
   const chkLed = document.getElementById('chk-led');
   if (chkLed) {
     chkLed.addEventListener('change', (e) => {
+      if (backendManager.isLive) return;
       state.telemetry.led_on = e.target.checked;
-      addEventLog('LED_TOGGLE', 'Điều khiển LED thủ công', e.target.checked ? 'Bật LED ban đêm' : 'Tắt LED ban đêm', 'environment');
       updateUI();
     });
   }
 
-  // Tắt cảnh báo khẩn cấp từ banner
   const btnDismissAlert = document.getElementById('btn-dismiss-alert');
   if (btnDismissAlert) {
     btnDismissAlert.addEventListener('click', () => {
       state.safety.sos = false;
       state.safety.fall_alert = false;
-      state.telemetry.water_detected = false;
-      state.telemetry.water_adc = 300;
-      addEventLog('ALERT_DISMISSED', 'Đã tắt còi cảnh báo', 'Người giám sát đã xác nhận tình huống', 'info');
+      if (!backendManager.isLive) {
+        state.telemetry.water_detected = false;
+        state.telemetry.water_adc = 300;
+      }
+      addEventLog('ALERT_DISMISSED', 'Đã tắt còi cảnh báo', 'Người giám sát đã bấm xác nhận trên dashboard', 'info');
       syncSlidersFromState();
       updateUI();
     });
   }
 
-  // Map controls
   const btnCenterMap = document.getElementById('btn-center-map');
   if (btnCenterMap) {
     btnCenterMap.addEventListener('click', () => {
       if (map) {
-        map.setView([state.telemetry.latitude, state.telemetry.longitude], 17);
+        const lat = state.telemetry.latitude !== null ? state.telemetry.latitude : DEFAULT_COORDS.lat;
+        const lng = state.telemetry.longitude !== null ? state.telemetry.longitude : DEFAULT_COORDS.lng;
+        map.setView([lat, lng], 17);
       }
     });
   }
@@ -782,14 +827,11 @@ function setupEventListeners() {
   const btnClearPath = document.getElementById('btn-clear-path');
   if (btnClearPath) {
     btnClearPath.addEventListener('click', () => {
-      state.path_history = [[state.telemetry.latitude, state.telemetry.longitude]];
-      if (pathPolyline) {
-        pathPolyline.setLatLngs(state.path_history);
-      }
+      state.path_history = [];
+      if (pathPolyline) pathPolyline.setLatLngs([]);
     });
   }
 
-  // Filter Buttons
   document.querySelectorAll('.filter-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
@@ -799,7 +841,6 @@ function setupEventListeners() {
     });
   });
 
-  // Export Events JSON
   const btnExportLog = document.getElementById('btn-export-log');
   if (btnExportLog) {
     btnExportLog.addEventListener('click', () => {
@@ -813,7 +854,6 @@ function setupEventListeners() {
     });
   }
 
-  // Modal Giới thiệu & Hướng dẫn
   const btnOpenModal = document.getElementById('btn-open-modal');
   const btnCloseModal = document.getElementById('btn-close-modal');
   const modalOverlay = document.getElementById('modal-overlay');
@@ -830,7 +870,6 @@ function setupEventListeners() {
     });
   }
 
-  // Toggle Âm thanh
   const btnToggleSound = document.getElementById('btn-toggle-sound');
   if (btnToggleSound) {
     btnToggleSound.addEventListener('click', () => {
@@ -840,7 +879,6 @@ function setupEventListeners() {
     });
   }
 
-  // Toggle Chế độ Backend (Đ03)
   const btnToggleBackend = document.getElementById('btn-toggle-backend');
   if (btnToggleBackend) {
     btnToggleBackend.addEventListener('click', () => {
@@ -855,17 +893,15 @@ function setupEventListeners() {
     });
   }
 
-  // Kết nối Backend từ Modal
   const btnConnectBackend = document.getElementById('btn-connect-backend');
   if (btnConnectBackend) {
     btnConnectBackend.addEventListener('click', () => {
       const input = document.getElementById('input-backend-url');
-      const url = input ? input.value.trim() : 'ws://localhost:8080/ws/telemetry';
+      const url = input ? input.value.trim() : 'http://localhost:8081';
       backendManager.connect(url);
     });
   }
 
-  // Ngắt kết nối Backend từ Modal
   const btnDisconnectBackend = document.getElementById('btn-disconnect-backend');
   if (btnDisconnectBackend) {
     btnDisconnectBackend.addEventListener('click', () => {
@@ -875,13 +911,14 @@ function setupEventListeners() {
 }
 
 // ============================================================================
-// QUẢN LÝ KẾT NỐI BACKEND THẬT (Đ03 - WebSocket & REST Polling)
+// QUẢN LÝ KẾT NỐI BACKEND THẬT (LIVE MODE: SSE STREAM + REST API)
 // ============================================================================
 const backendManager = {
-  ws: null,
   isLive: false,
-  pollingTimer: null,
-  targetUrl: 'ws://localhost:8080/ws/telemetry',
+  eventSource: null,
+  pollTimer: null,
+  targetUrl: 'http://localhost:8081',
+  deviceId: 'cane-01',
 
   updateBadge(status, text, color) {
     const dot = document.getElementById('backend-status-dot');
@@ -896,129 +933,237 @@ const backendManager = {
     }
   },
 
-  connect(url) {
+  async connect(url) {
     this.disconnect();
-    this.targetUrl = url || this.targetUrl;
-    this.updateBadge('Đang thử kết nối tới ' + this.targetUrl + '...', 'Đang kết nối...', '#38bdf8');
+    let baseUrl = (url || this.targetUrl).trim();
+    if (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
+    // Replace ws:// or wss:// if accidentally typed
+    baseUrl = baseUrl.replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
+    this.targetUrl = baseUrl;
 
-    if (this.targetUrl.startsWith('ws://') || this.targetUrl.startsWith('wss://')) {
-      try {
-        this.ws = new WebSocket(this.targetUrl);
+    this.updateBadge('Đang kết nối tới ' + this.targetUrl + '...', 'Đang kết nối...', '#38bdf8');
 
-        this.ws.onopen = () => {
-          this.isLive = true;
-          this.updateBadge('Đã kết nối trực tiếp với Backend Spring Boot (' + this.targetUrl + ')', 'Trực Tuyến (Live)', '#10b981');
-          addEventLog('BACKEND_CONNECTED', 'Kết nối Backend thành công', `Đã mở kênh WebSocket nhận dữ liệu thời gian thực từ ESP32`, 'info');
-        };
-
-        this.ws.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data);
-            this.handleIncomingData(data);
-          } catch (e) {
-            console.warn('[Backend] Lỗi parse JSON:', e);
-          }
-        };
-
-        this.ws.onerror = (err) => {
-          console.warn('[Backend] Lỗi WebSocket:', err);
-          this.updateBadge('Không thể kết nối tới Backend (Kiểm tra xem Spring Boot đã chạy chưa)', 'Mô Phỏng (Mock)', '#eab308');
-        };
-
-        this.ws.onclose = () => {
-          if (this.isLive) {
-            this.isLive = false;
-            this.updateBadge('Mất kết nối Backend. Tự động chuyển về Chế độ Giả lập (Mock)', 'Mô Phỏng (Mock)', '#eab308');
-            addEventLog('BACKEND_DISCONNECTED', 'Mất kết nối Backend', 'Đã chuyển về chế độ giả lập nội bộ (Standalone Mock)', 'warning');
-          }
-        };
-      } catch (err) {
-        this.updateBadge('Lỗi khởi tạo WebSocket: ' + err.message, 'Mô Phỏng (Mock)', '#ef4444');
+    try {
+      // 1. Initial Health Check via REST /status
+      const statusRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/status`);
+      if (!statusRes.ok) {
+        throw new Error(`HTTP ${statusRes.status}`);
       }
-    } else {
-      // Chế độ HTTP REST Polling
-      this.isLive = true;
-      this.updateBadge('Đang nhận dữ liệu qua REST Polling (' + this.targetUrl + ')', 'REST Polling', '#10b981');
-      addEventLog('BACKEND_REST', 'Kích hoạt REST Polling', `Chu kỳ lấy mẫu 2000ms qua REST API: ${this.targetUrl}`, 'info');
+      const statusJson = await statusRes.json();
+      state.safety.is_online = Boolean(statusJson.online);
 
-      this.pollingTimer = setInterval(async () => {
-        try {
-          const res = await fetch(`${this.targetUrl}/api/v1/telemetry`);
-          if (res.ok) {
-            const json = await res.json();
-            this.handleIncomingData(json);
-          }
-        } catch (e) {
-          console.warn('[Backend] Lỗi polling REST API:', e);
+      // 2. Fetch Latest Telemetry via REST
+      try {
+        const latestRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/telemetry/latest`);
+        if (latestRes.ok) {
+          const latestJson = await latestRes.json();
+          this.handleIncomingTelemetry(latestJson);
         }
-      }, 2000);
+      } catch (e) {
+        console.warn('[Backend] Chưa có bản ghi telemetry trong DB:', e);
+      }
+
+      // 3. Fetch Recent Incidents via REST
+      try {
+        const incRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/incidents?limit=20`);
+        if (incRes.ok) {
+          const incList = await incRes.json();
+          if (Array.isArray(incList) && incList.length > 0) {
+            // Apply latest incident state
+            const latestInc = incList[0];
+            if (latestInc.type === 'SOS') {
+              state.safety.sos = true;
+              state.safety.fall_alert = false;
+            } else if (latestInc.type === 'CANE_FALL_ALERT') {
+              state.safety.fall_alert = true;
+              state.safety.sos = false;
+            } else if (latestInc.type === 'CANCEL') {
+              state.safety.sos = false;
+              state.safety.fall_alert = false;
+            }
+            // Populate incident list into event log
+            incList.slice().reverse().forEach(inc => {
+              const category = (inc.type === 'SOS') ? 'danger' : ((inc.type === 'CANE_FALL_ALERT') ? 'warning' : 'info');
+              const timeStr = inc.receivedAt ? new Date(inc.receivedAt).toLocaleTimeString('vi-VN') : null;
+              addEventLog(inc.type, `Sự kiện ${inc.type}`, `Mã sự kiện: ${inc.eventId}`, category, timeStr);
+            });
+          }
+        }
+      } catch (e) {
+        console.warn('[Backend] Lỗi lấy danh sách incidents:', e);
+      }
+
+      // 4. Mark LIVE mode as ACTIVE
+      this.isLive = true;
+      this.updateBadge('Đã kết nối LIVE tới ' + this.targetUrl, 'Trực Tuyến (LIVE)', '#10b981');
+      addEventLog('BACKEND_CONNECTED', 'Kết nối Backend LIVE thành công', `Đã kết nối Spring Boot (${this.targetUrl}) qua SSE Stream & REST`, 'info');
+
+      // 5. Connect SSE Stream (/api/devices/{id}/stream)
+      this.initSseStream();
+
+      // 6. Polling fallback every 4 seconds to maintain telemetry freshness
+      this.pollTimer = setInterval(() => this.pollLatestData(), 4000);
+
+      updateUI();
+    } catch (err) {
+      console.warn('[Backend] Không thể kết nối tới Backend:', err);
+      this.isLive = false;
+      this.updateBadge('Không thể kết nối Backend (Cổng 8081). Vui lòng chạy backend Spring Boot trước!', 'Mô Phỏng (Mock)', '#ef4444');
+    }
+  },
+
+  initSseStream() {
+    if (typeof EventSource === 'undefined') {
+      console.warn('Trình duyệt không hỗ trợ EventSource. Dùng REST polling.');
+      return;
+    }
+
+    const sseUrl = `${this.targetUrl}/api/devices/${this.deviceId}/stream`;
+    try {
+      this.eventSource = new EventSource(sseUrl);
+
+      this.eventSource.addEventListener('connected', (e) => {
+        console.log('[SSE] Connected to device stream:', e.data);
+      });
+
+      this.eventSource.addEventListener('status', (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          state.safety.is_online = Boolean(data.online);
+          updateUI();
+        } catch (ex) {
+          console.warn('[SSE] Lỗi parse status:', ex);
+        }
+      });
+
+      this.eventSource.addEventListener('telemetry', (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          this.handleIncomingTelemetry(data);
+        } catch (ex) {
+          console.warn('[SSE] Lỗi parse telemetry:', ex);
+        }
+      });
+
+      this.eventSource.addEventListener('incident', (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          this.handleIncomingIncident(data);
+        } catch (ex) {
+          console.warn('[SSE] Lỗi parse incident:', ex);
+        }
+      });
+
+      this.eventSource.addEventListener('heartbeat', (e) => {
+        // Heartbeat keeps connection alive
+      });
+
+      this.eventSource.onerror = (err) => {
+        console.warn('[SSE] Mất kết nối SSE stream, tự động kết nối lại...');
+        if (this.isLive) {
+          this.updateBadge('Đang kết nối lại SSE...', 'Tái kết nối...', '#eab308');
+        }
+      };
+    } catch (e) {
+      console.warn('[SSE] Lỗi khởi tạo EventSource:', e);
+    }
+  },
+
+  async pollLatestData() {
+    if (!this.isLive) return;
+    try {
+      const statusRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/status`);
+      if (statusRes.ok) {
+        const s = await statusRes.json();
+        state.safety.is_online = Boolean(s.online);
+      }
+
+      const res = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/telemetry/latest`);
+      if (res.ok) {
+        const data = await res.json();
+        this.handleIncomingTelemetry(data);
+      }
+    } catch (e) {
+      if (this.isLive) {
+        state.safety.is_online = false;
+        this.updateBadge('Mất kết nối backend server', 'Mất mạng', '#ef4444');
+        updateUI();
+      }
     }
   },
 
   disconnect() {
-    if (this.ws) {
-      try { this.ws.close(); } catch(e){}
-      this.ws = null;
+    if (this.eventSource) {
+      try { this.eventSource.close(); } catch (e) {}
+      this.eventSource = null;
     }
-    if (this.pollingTimer) {
-      clearInterval(this.pollingTimer);
-      this.pollingTimer = null;
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
     }
     this.isLive = false;
-    this.updateBadge('Đang hoạt động ở chế độ Giả lập nội bộ (Standalone Mock)', 'Mô Phỏng (Mock)', '#eab308');
+    this.updateBadge('Đang hoạt động ở chế độ Mô Phỏng (Mock)', 'Mô Phỏng (Mock)', '#eab308');
+    updateUI();
   },
 
-  handleIncomingData(payload) {
+  handleIncomingTelemetry(payload) {
     if (!payload || typeof payload !== 'object') return;
     const t = state.telemetry;
-    const s = state.safety;
 
-    // Cập nhật các trường theo docs/MQTT_CONTRACT.md
-    if (payload.device_id) t.device_id = payload.device_id;
-    if (payload.distance_cm !== undefined && payload.distance_cm !== null) {
-      t.distance_cm = parseFloat(payload.distance_cm);
-    }
-    if (payload.water_detected !== undefined) {
-      t.water_detected = Boolean(payload.water_detected);
-    }
-    if (payload.water_adc !== undefined) {
-      t.water_adc = parseInt(payload.water_adc);
-    }
-    if (payload.light_level !== undefined) {
-      t.light_level = parseInt(payload.light_level);
-    }
-    if (payload.led_on !== undefined) {
-      t.led_on = Boolean(payload.led_on);
-    }
-    if (payload.latitude !== undefined && payload.latitude !== null) {
-      t.latitude = parseFloat(payload.latitude);
-    }
-    if (payload.longitude !== undefined && payload.longitude !== null) {
-      t.longitude = parseFloat(payload.longitude);
-    }
-    if (payload.gps_valid !== undefined) {
-      t.gps_valid = Boolean(payload.gps_valid);
-    }
-    if (payload.battery_percent !== undefined) {
-      t.battery_percent = parseInt(payload.battery_percent);
-    }
-    if (payload.battery_voltage !== undefined) {
-      t.battery_voltage = parseFloat(payload.battery_voltage);
-    }
-    if (payload.sos !== undefined) {
-      s.sos = Boolean(payload.sos);
-    }
-    if (payload.fall_alert !== undefined) {
-      s.fall_alert = Boolean(payload.fall_alert);
-    }
-    if (payload.status) {
-      t.status = payload.status;
-    }
+    // Map fields supporting both Java camelCase and MQTT snake_case
+    t.device_id = payload.deviceId || payload.device_id || this.deviceId;
 
-    t.timestamp = payload.timestamp || new Date().toISOString();
-    s.is_online = true;
+    const rawDist = (payload.distanceCm !== undefined) ? payload.distanceCm : payload.distance_cm;
+    t.distance_cm = (rawDist !== undefined && rawDist !== null) ? parseFloat(rawDist) : null;
+
+    const rawWater = (payload.waterDetected !== undefined) ? payload.waterDetected : payload.water_detected;
+    t.water_detected = (rawWater !== undefined && rawWater !== null) ? Boolean(rawWater) : null;
+
+    const rawLight = (payload.lightLevel !== undefined) ? payload.lightLevel : payload.light_level;
+    t.light_level = (rawLight !== undefined && rawLight !== null) ? parseInt(rawLight) : 0;
+
+    const rawLed = (payload.ledOn !== undefined) ? payload.ledOn : payload.led_on;
+    t.led_on = (rawLed !== undefined && rawLed !== null) ? Boolean(rawLed) : false;
+
+    const rawGps = (payload.gpsValid !== undefined) ? payload.gpsValid : payload.gps_valid;
+    t.gps_valid = Boolean(rawGps);
+
+    const rawLat = payload.latitude;
+    t.latitude = (rawLat !== undefined && rawLat !== null) ? parseFloat(rawLat) : null;
+
+    const rawLng = payload.longitude;
+    t.longitude = (rawLng !== undefined && rawLng !== null) ? parseFloat(rawLng) : null;
+
+    const rawVolt = (payload.batteryVoltage !== undefined) ? payload.batteryVoltage : payload.battery_voltage;
+    t.battery_voltage = (rawVolt !== undefined && rawVolt !== null) ? parseFloat(rawVolt) : null;
+
+    t.timestamp = payload.receivedAt || payload.timestamp || new Date().toISOString();
+    state.safety.is_online = true;
 
     syncSlidersFromState();
+    updateUI();
+  },
+
+  handleIncomingIncident(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const type = payload.type;
+    const eventId = payload.eventId || payload.event_id || 'unknown';
+    const timeStr = payload.receivedAt ? new Date(payload.receivedAt).toLocaleTimeString('vi-VN') : null;
+
+    if (type === 'SOS') {
+      state.safety.sos = true;
+      state.safety.fall_alert = false;
+      addEventLog('SOS', '🚨 BÁO ĐỘNG SOS KHẨN CẤP', `Thiết bị gửi sự kiện SOS (Mã: ${eventId})`, 'danger', timeStr);
+    } else if (type === 'CANE_FALL_ALERT') {
+      state.safety.fall_alert = true;
+      state.safety.sos = false;
+      addEventLog('CANE_FALL_ALERT', '⚠️ CẢNH BÁO: NGHI NGỜ GẬY BỊ NGÃ', `MPU6050 phát hiện gậy nghiêng ≥65° liên tục (Mã: ${eventId})`, 'warning', timeStr);
+    } else if (type === 'CANCEL') {
+      state.safety.sos = false;
+      state.safety.fall_alert = false;
+      addEventLog('CANCEL', '✓ ĐÃ HỦY CẢNH BÁO KHẨN CẤP', `Người dùng nhấn ngắn SOS để tắt còi (Mã: ${eventId})`, 'info', timeStr);
+    }
+
     updateUI();
   }
 };
@@ -1030,17 +1175,15 @@ window.addEventListener('DOMContentLoaded', () => {
   initMap();
   setupEventListeners();
 
-  // Thêm một số log khởi động ban đầu
-  addEventLog('SYSTEM_BOOT', 'Hệ thống Smart Cane sẵn sàng', 'Đã khởi tạo bảng điều khiển IoT Dashboard (PTIT)', 'info');
-  addEventLog('GEOFENCE_INIT', 'Kích hoạt hàng rào an toàn', 'Bán kính bảo vệ 350m tại khuôn viên PTIT Hà Đông', 'info');
+  addEventLog('SYSTEM_BOOT', 'Hệ thống Smart Cane sẵn sàng', 'Bảng điều khiển IoT PTIT đã sẵn sàng', 'info');
 
   syncSlidersFromState();
   updateUI();
 
-  // Mô phỏng dao động nhẹ thời gian thực khi ở chế độ Mock
+  // Simulation jitter only runs when NOT in Live mode
   setInterval(() => {
-    state.telemetry.timestamp = new Date().toISOString();
     if (!backendManager.isLive && state.safety.is_online) {
+      state.telemetry.timestamp = new Date().toISOString();
       const jitter = (Math.random() - 0.5) * 2;
       state.telemetry.distance_cm = Math.max(15, Math.min(220, state.telemetry.distance_cm + jitter * 0.5));
       updateUI();

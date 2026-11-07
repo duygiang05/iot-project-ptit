@@ -1,91 +1,154 @@
-# G06 - ESP32 that -> Wi-Fi LAN -> Mosquitto Docker -> Spring Boot -> PostgreSQL
+# SMART CANE V3 — RUNBOOK VẬN HÀNH & KIỂM THỬ THIẾT BỊ THẬT
 
-## 0. Scope
-Real ESP32 DevKit, connected via USB. Do not connect sensors/motor/battery yet. Sends synthetic telemetry to validate the real Wi-Fi/MQTT path. `readTelemetry()` is the interface point for Tung/Duy/Dat during G09. The ESP32 does **not** use public HiveMQ or the Python relay.
+Tài liệu hướng dẫn triển khai, nạp firmware ESP32, chạy Docker Mosquitto / PostgreSQL, chạy Backend Spring Boot và Web Dashboard.
 
-## 1. Software and hardware
-- ESP32 DevKit CH340 (30 pin), known data USB cable, Windows computer, 2.4GHz Wi-Fi router/hotspot on same LAN as Windows PC.
-- VS Code with PlatformIO extension; use `D:\IOT-PROJECT\firmware` as the project folder. Verify USB COM port in Device Manager; install CH340 driver if necessary.
-- Docker Mosquitto and PostgreSQL up and Spring Boot 8081 running.
+---
 
-## 2. Prepare networking (crucial)
-Current `infra/compose.yaml` originally binds MQTT as `127.0.0.1:1883:1883`. Real ESP32 on LAN cannot reach it.
-In `D:\IOT-PROJECT\infra\compose.yaml`, change ONLY Mosquitto ports line to:
+## 1. Yêu cầu môi trường & Thiết bị phần cứng
+- **ESP32 DevKitC V4** (30 chân) kết nối cáp USB Data tới máy tính.
+- **Cảm biến và cơ cấu chấp hành (đã cắm theo sơ đồ V2)**:
+  - HC-SR04 trước: TRIG GPIO25, ECHO GPIO26 (qua cầu chia áp 5V -> 3.3V).
+  - HC-SR04 dưới: TRIG GPIO18, ECHO GPIO19 (qua cầu chia áp 5V -> 3.3V).
+  - MPU6050 (I2C): SDA GPIO21, SCL GPIO22.
+  - Nút SOS: GPIO13 (`INPUT_PULLUP`, nhấn nối GND).
+  - Còi Buzzer Active: GPIO14 (kích hoạt qua transistor S8050, `digitalWrite` HIGH bật / LOW tắt).
+  - LDR DO (Digital Output): GPIO34.
+  - LED đêm: GPIO32 (qua điện trở 220Ω).
+  - Cảm biến nước (Analog): GPIO35 (ADC).
+- **Mạng Wi-Fi**: Mạng Wi-Fi 2.4 GHz gia đình hoặc điểm phát sóng di động (Hotspot). **Máy tính chạy Docker và ESP32 phải cùng dải mạng LAN**.
 
-```yaml
-    ports:
-      - "1883:1883"  # DEV-only on trusted LAN; do NOT forward this port on the router
+---
+
+## 2. Chuẩn bị cấu hình mạng và thông tin bí mật (Secrets)
+
+### 2.1. Cấu hình .env cho Hạ tầng Docker
+Tại thư mục gốc `D:\IOT-PROJECT`:
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+# Đặt POSTGRES_PASSWORD trong .env nếu chưa có
 ```
 
-Keep PostgreSQL `127.0.0.1:5433:5432` unchanged.
-Run from project root:
-
+### 2.2. Khởi chạy Mosquitto Broker và PostgreSQL
 ```powershell
-docker compose --env-file .env -f infra/compose.yaml up -d --force-recreate mosquitto
+docker compose --env-file .env -f infra/compose.yaml up -d
 docker compose --env-file .env -f infra/compose.yaml ps
 ```
+> **Lưu ý an toàn:** `infra/mosquitto.conf` mở cổng 1883 trên mạng LAN tin cậy cho ESP32 kết nối. Không mở port-forward trên router ra Internet.
 
-Find Windows Wi-Fi IPv4 (not 127.0.0.1, not Docker, not CloudflareWARP) with `ipconfig` / `Get-NetIPAddress -AddressFamily IPv4`. Example: `192.168.1.100`.
-Test Windows -> mapped IP: `Test-NetConnection 192.168.1.100 -Port 1883` (replace address).
-Allow TCP 1883 on Windows Private network profile ONLY and remote LocalSubnet using Windows Firewall if blocked (administrator privileges):
-
+### 2.3. Lấy địa chỉ IPv4 LAN của máy tính
+Mở PowerShell và gõ:
 ```powershell
-New-NetFirewallRule -DisplayName 'SmartCane MQTT LAN DEV' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 1883 -Profile Private -RemoteAddress LocalSubnet
+ipconfig
 ```
+Tìm dòng IPv4 Address của card Wi-Fi (ví dụ: `192.168.1.15`). **Không dùng `127.0.0.1` hay IP của Docker/WSL**.
 
-Broker currently uses `allow_anonymous true` (local demo only). Use trusted/private Wi-Fi, do not port-forward on router, do not use public Wi-Fi. For deployment, enable broker authentication and restrict exposure. Cloudflare WARP/VPN can interfere with local access; check routing if connection fails.
-
-## 3. Configure private credentials
-Create `firmware/include/WifiSecrets.h` by copying `WifiSecrets.example.h`. Set WIFI_SSID, WIFI_PASSWORD, MQTT_HOST (Windows Wi-Fi IPv4) and MQTT_PORT=1883. Add `firmware/include/WifiSecrets.h` to root `.gitignore`. NEVER commit it.
-
+### 2.4. Cấu hình `firmware/include/WifiSecrets.h`
+Nếu chưa có file `WifiSecrets.h`, copy từ `WifiSecrets.example.h`:
 ```powershell
 Copy-Item firmware/include/WifiSecrets.example.h firmware/include/WifiSecrets.h
-Add-Content .gitignore "`nfirmware/include/WifiSecrets.h"
 ```
+Chỉnh sửa file `firmware/include/WifiSecrets.h`:
+```cpp
+#pragma once
 
-Make sure ignore entry not duplicated; `git check-ignore firmware/include/WifiSecrets.h` should print file path.
+#define WIFI_SSID "TEN_WIFI_2_4GHZ"
+#define WIFI_PASSWORD "MAT_KHAU_WIFI"
+#define MQTT_HOST "192.168.1.15"  // Địa chỉ IPv4 card Wi-Fi máy tính của bạn
+#define MQTT_PORT 1883
+```
+> File này đã được thêm vào `.gitignore` và không bao giờ được commit lên git.
 
-## 4. Build, upload and monitor
-In VS Code open the `firmware/` directory as PlatformIO project. Connect board to USB. Choose COM port if not autodetected (`pio device list` or `platformio device list`).
+---
 
+## 3. Biên dịch và nạp Firmware lên ESP32
+
+Entrypoint duy nhất được tích hợp chính thức là thư mục `firmware/` (PlatformIO).
+
+### 3.1. Biên dịch kiểm tra
 ```powershell
-cd D:\IOT-PROJECT\firmware
-pio run
-pio run --target upload
-pio device monitor --baud 115200
+uv run --with platformio pio run -d firmware
 ```
+(Hoặc dùng nút **PlatformIO: Build** trong VS Code nếu đã cài extension PlatformIO IDE).
 
-If PlatformIO CLI `pio` isn't in PATH, use PlatformIO IDE's Build / Upload / Monitor buttons. Only one serial monitor process at a time.
-
-Expected serial output:
-
-```
-[WIFI] connected IP=192.168.1.123
-[MQTT] connected
-[PUBLISH] OK {"device_id":"cane-01","distance_cm":45.0,...}
-```
-
-## 5. End-to-end verification
-Ensure Spring Boot remains started in another terminal (run with DB_PASSWORD and `-Duser.timezone=Asia/Ho_Chi_Minh` from earlier G03/G04).
-From project root:
-
+### 3.2. Nạp code vào ESP32 qua cổng COM
+Cắm cáp ESP32 vào máy tính, kiểm tra cổng COM trong Device Manager (ví dụ `COM3`):
 ```powershell
-docker compose --env-file .env -f infra/compose.yaml exec -T postgres psql -U smartcane -d smartcane -c "SELECT id,device_id,distance_cm,received_at FROM telemetry WHERE device_id='cane-01' ORDER BY id DESC LIMIT 10;"
+uv run --with platformio pio run -d firmware --target upload
 ```
+(Hoặc nút **PlatformIO: Upload** trên thanh trạng thái VS Code).
 
-`cane-01` overlaps with earlier manual G03 test; **verify new timestamps and increasing IDs**, not just presence.
-
-To inspect MQTT directly:
-
+### 3.3. Xem Serial Monitor
 ```powershell
-docker compose --env-file .env -f infra/compose.yaml exec -T mosquitto mosquitto_sub -h localhost -p 1883 -t 'smartcane/cane-01/telemetry' -v
+uv run --with platformio pio device monitor -d firmware --baud 115200
+```
+(Hoặc nút **PlatformIO: Serial Monitor**).
+
+Log khởi động mong muốn trên ESP32:
+```text
+==========================================
+   SMART CANE V3 (V2 Core + Live MQTT)   
+   MPU6050: ONLINE
+==========================================
+[WIFI] Connecting to ...
+[WIFI] Connected! IP: 192.168.1.xxx
+[MQTT] Connecting to 192.168.1.15:1883...
+[MQTT] Connected successfully!
+[STATUS] Front: 42.5 cm (D:YES) | Down: 12.0 cm (D:NO) ...
+[TELEMETRY] OK {"device_id":"cane-01","distance_cm":42.5,...}
 ```
 
-## 6. Reconnection acceptance
-While board publishes, disconnect Wi-Fi temporarily (not the Windows machine hosting Docker). Restore and verify `[WIFI] connected` / `[MQTT] connected` and new telemetry. Alternatively stop and restart mosquitto container; verify device reconnects. Perform on trusted network. This firmware uses one-time MQTT LWT `offline` and retained `online` status; backend only subscribes telemetry/events at present.
+---
 
-## 7. Deliverables
-- Screenshot of board + USB connection, Serial Monitor logs with local IP, MQTT connected, PUBLISH OK.
-- PostgreSQL query with **new** timestamps/IDs from real ESP32.
-- Test evidence of Wi-Fi/MQTT reconnect.
-- Commit `firmware/platformio.ini`, `firmware/src/main.cpp`, `firmware/include/TelemetryData.h`, `firmware/include/WifiSecrets.example.h`, docs, and Compose port change; NEVER commit `WifiSecrets.h`, `.env`, tokens or `firmware/.pio`.
+## 4. Chạy Backend Spring Boot
+Từ thư mục `backend/`:
+```powershell
+mvn test
+mvn spring-boot:run
+```
+Backend sẽ lắng nghe tại cổng `8081` và kết nối với PostgreSQL `5433`, Mosquitto `1883`.
+
+Kiểm tra API:
+```powershell
+Invoke-RestMethod http://localhost:8081/api/devices/cane-01/status
+Invoke-RestMethod http://localhost:8081/api/devices/cane-01/telemetry/latest
+Invoke-RestMethod 'http://localhost:8081/api/devices/cane-01/incidents?limit=20'
+```
+
+---
+
+## 5. Chạy Web Dashboard
+Mở terminal tại thư mục gốc repository:
+```powershell
+python -m http.server 5500 -d frontend
+```
+Truy cập trình duyệt tại: `http://localhost:5500`
+
+- Trên giao diện, click vào nút **Mô Phỏng (Mock)** ở góc trên để mở hộp thoại kết nối.
+- Nhập URL: `http://localhost:8081` rồi nhấn **Kết Nối Backend LIVE**.
+- Nút trạng thái sẽ đổi sang **Trực Tuyến (LIVE)** màu xanh lá. Dữ liệu khoảng cách, đèn, còi và các sự kiện SOS / gậy đổ sẽ cập nhật theo thời gian thực từ cảm biến thật ESP32.
+
+---
+
+## 6. Kịch bản kiểm thử vật lý (E2E Test Checklist)
+1. **Khoảng cách trước**: Đưa tay hoặc sách lại gần đầu HC-SR04 trước (< 50 cm):
+   - Còi kêu ngắt quãng 1 giây kêu / 1 giây nghỉ.
+   - Web hiển thị badge đỏ "NGUY HIỂM (<50cm)", khoảng cách cập nhật đúng số đo thật.
+   - Rút tay ra xa (> 50 cm): còi ngừng kêu, web chuyển về "AN TOÀN".
+2. **Khoảng cách dưới**: Nâng gậy lên cao khỏi mặt bàn (> 25 cm):
+   - Còi kêu 1s ON / 1s OFF.
+   - Hạ gậy xuống sát mặt bàn (< 25 cm): còi ngừng kêu.
+3. **Quang trở LDR DO**: Che tay vào LDR:
+   - Đèn LED trên GPIO32 tự động sáng.
+   - Telemetry gửi `light_level: 1`, `led_on: true`.
+   - Bỏ che tay: LED tắt, telemetry gửi `light_level: 0`, `led_on: false`.
+4. **Báo ngã (Tilt)**: Nghiêng gậy quá 65° trong liên tục 2 giây:
+   - Còi kêu liên tục.
+   - Event `CANE_FALL_ALERT` được gửi lên MQTT, lưu DB và hiển thị banner cảnh báo trên Web.
+   - Nhấn ngắn nút SOS: còi tắt, event `CANCEL` được gửi. Đặt gậy đứng thẳng (< 45°) để reset chốt ngã.
+5. **Nút SOS cứu hộ**: Nhấn và giữ nút SOS trong 5 giây:
+   - Còi kêu liên tục.
+   - Event `SOS` được gửi lên MQTT, lưu DB, web hiển thị banner SOS khẩn cấp.
+   - Nhấn ngắn nút SOS lần sau: còi tắt, event `CANCEL` được gửi.
+6. **Mất kết nối Wi-Fi / Broker**:
+   - Tắt Wi-Fi hoặc tắt broker: còi và nút SOS trên ESP32 vẫn phản hồi tức thì tại chỗ không bị treo.
+   - Bật lại Wi-Fi: ESP32 tự động kết nối lại MQTT và tiếp tục gửi dữ liệu.

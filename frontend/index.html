@@ -441,15 +441,15 @@
 
         <div>
           <h3 style="color: var(--accent-cyan); font-size: 0.95rem; margin-bottom: 6px;">
-            📡 3. Kết Nối Backend Thật (Nghiệm Thu Đ03 - WebSocket / REST API):
+            📡 3. Kết Nối Backend Thật (Nghiệm Thu LIVE - REST API & SSE Stream):
           </h3>
           <p style="font-size: 0.85rem; color: var(--text-dim); margin-bottom: 10px;">
-            Khi backend Spring Boot của Giang khởi chạy (cổng 8080), giao diện có thể kết nối trực tiếp nhận dữ liệu thời gian thực từ ESP32 thay cho bộ giả lập Mock:
+            Khi backend Spring Boot khởi chạy (cổng 8081), giao diện có thể kết nối trực tiếp nhận dữ liệu thời gian thực từ ESP32 qua SSE stream (/api/devices/cane-01/stream) và REST:
           </p>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <input id="input-backend-url" type="text" value="ws://localhost:8080/ws/telemetry" style="flex: 1; min-width: 220px; background: rgba(0,0,0,0.5); border: 1px solid var(--border-color); color: #fff; padding: 7px 10px; border-radius: 6px; font-family: var(--font-mono); font-size: 0.82rem;" placeholder="ws://localhost:8080/ws/telemetry">
-            <button id="btn-connect-backend" class="btn-header primary" style="padding: 7px 16px;">Kết Nối Backend</button>
-            <button id="btn-disconnect-backend" class="btn-header" style="padding: 7px 16px;">Dùng Lại Mock</button>
+            <input id="input-backend-url" type="text" value="http://localhost:8081" style="flex: 1; min-width: 220px; background: rgba(0,0,0,0.5); border: 1px solid var(--border-color); color: #fff; padding: 7px 10px; border-radius: 6px; font-family: var(--font-mono); font-size: 0.82rem;" placeholder="http://localhost:8081">
+            <button id="btn-connect-backend" class="btn-header primary" style="padding: 7px 16px;">Kết Nối Backend LIVE</button>
+            <button id="btn-disconnect-backend" class="btn-header" style="padding: 7px 16px;">Chuyển Sang Mô Phỏng</button>
           </div>
           <div id="backend-conn-status-msg" style="font-size: 0.78rem; color: #eab308; margin-top: 8px;">
             • Hiện tại: Đang chạy ở chế độ Standalone Mock (8 kịch bản giả lập).

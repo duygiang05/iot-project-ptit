@@ -1,10 +1,12 @@
 #pragma once
-// Shared interface for independently developed sensor modules.
-// In G06 all fields are synthetic placeholders; replace with real modules during G09.
+
+// Shared telemetry structure for real sensor data
 struct TelemetryData {
-  float distanceCm = 45.0f;
+  float distanceCm = -1.0f; // -1 indicates invalid measurement or timeout (mapped to null in MQTT)
   bool gpsValid = false;
   bool waterDetected = false;
-  int lightLevel = 1200;
+  bool hasWaterDetected = false; // whether water detection is calibrated
+  int waterAdc = 0;
+  int lightLevel = 0; // LDR DO: 0 or 1
   bool ledOn = false;
 };

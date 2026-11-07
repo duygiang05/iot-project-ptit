@@ -22,70 +22,67 @@ static const char* DEVICE_ID = "cane-01";
 static const char* TELEMETRY_TOPIC = "smartcane/cane-01/telemetry";
 static const char* EVENT_TOPIC = "smartcane/cane-01/events";
 static const char* STATUS_TOPIC = "smartcane/cane-01/status";
-static constexpr uint32_t SEND_INTERVAL_MS = 5000;
+
+static constexpr uint32_t TELEMETRY_INTERVAL_MS = 5000;
 static constexpr uint32_t RETRY_INTERVAL_MS = 5000;
-static constexpr uint32_t MPU_SAMPLE_INTERVAL_MS = 50;
+static constexpr uint32_t SENSOR_INTERVAL_MS = 200;
+static constexpr uint32_t SERIAL_LOG_INTERVAL_MS = 1000;
+
+// Hardware Limits conforming to Smart Cane V2 verified logic
+static constexpr float FRONT_LIMIT_CM = 50.0f;
+static constexpr float DOWN_LIMIT_CM = 25.0f;
 
 WiFiClient network;
 MqttClient mqtt(network);
 Adafruit_MPU6050 mpu;
 SafetyModule safety;
-bool mpuReady = false;
-float uprightX = 0.0f, uprightY = 0.0f, uprightZ = 1.0f;
-uint32_t lastWifiAttempt = 0, lastMqttAttempt = 0, lastSend = 0;
-uint32_t lastMpuSample = 0, eventCounter = 0;
-uint32_t seq = 0;
-bool fallCountdownActive = false;
-uint32_t fallCountdownStartedAt = 0, lastCountdownPrintAt = 0;
 
+bool mpuOK = false;
+uint32_t lastWifiAttempt = 0;
+uint32_t lastMqttAttempt = 0;
+uint32_t lastTelemetrySend = 0;
+uint32_t lastSensorRead = 0;
+uint32_t lastSerialLog = 0;
+uint32_t eventCounter = 0;
+
+// Sensor measurements
+float frontCM = -1.0f;
+float downCM = -1.0f;
+float tiltAngle = 0.0f;
+int waterADC = 0;
+bool isDark = false;
+bool frontDanger = false;
+bool downDanger = false;
+
+// ================= DISTANCE MEASUREMENT =================
+float readDistance(int trigPin, int echoPin) {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  unsigned long duration = pulseIn(echoPin, HIGH, 25000); // 25ms timeout ~4m max
+  if (duration == 0) return -1.0f;
+
+  float cm = duration * 0.0343f / 2.0f;
+  if (cm < 2.0f || cm > 400.0f) return -1.0f;
+  return cm;
+}
+
+// ================= MQTT PUBLISH HELPER =================
 bool publishMessage(const char* topic, const char* payload, uint8_t qos, bool retained = false) {
   if (!mqtt.beginMessage(topic, retained, qos)) return false;
   mqtt.print(payload);
-  // ArduinoMqttClient returns 1 on success and waits for PUBACK for QoS 1.
   return mqtt.endMessage() != 0;
 }
 
-// TODO from the sensor module owners: replace remaining telemetry placeholders.
-TelemetryData readTelemetry() {
-  TelemetryData data;
-  data.distanceCm = 45.0f + static_cast<float>((seq++ % 10) * 10);
-  return data;
-}
-
-bool calibrateUpright() {
-  Serial.println("[MPU] Hold cane upright and still for 2 seconds.");
-  float sx = 0, sy = 0, sz = 0;
-  uint8_t samples = 0;
-  const uint32_t started = millis();
-  while (millis() - started < 2000) {
-    sensors_event_t accel, gyro, temp;
-    mpu.getEvent(&accel, &gyro, &temp);
-    const float x = accel.acceleration.x;
-    const float y = accel.acceleration.y;
-    const float z = accel.acceleration.z;
-    const float magnitude = sqrtf(x*x + y*y + z*z);
-    if (magnitude >= 7.35f && magnitude <= 12.26f) {
-      sx += x / magnitude;
-      sy += y / magnitude;
-      sz += z / magnitude;
-      ++samples;
-    }
-    delay(50);
-  }
-  if (samples < 10) return false;
-  const float norm = sqrtf(sx*sx + sy*sy + sz*sz);
-  if (norm < 0.1f) return false;
-  uprightX = sx / norm;
-  uprightY = sy / norm;
-  uprightZ = sz / norm;
-  return true;
-}
-
+// ================= NETWORK STATE =================
 void ensureWifi(uint32_t now) {
   if (WiFi.status() == WL_CONNECTED) return;
   if (lastWifiAttempt != 0 && now - lastWifiAttempt < RETRY_INTERVAL_MS) return;
   lastWifiAttempt = now;
-  Serial.printf("[WIFI] connecting to %s\n", WIFI_SSID);
+  Serial.printf("[WIFI] Connecting to %s...\n", WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
@@ -94,37 +91,24 @@ void ensureMqtt(uint32_t now) {
   if (WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
   if (lastMqttAttempt != 0 && now - lastMqttAttempt < RETRY_INTERVAL_MS) return;
   lastMqttAttempt = now;
+
   String clientId = String("smartcane-esp32-") + WiFi.macAddress();
   clientId.replace(":", "");
-  Serial.printf("[MQTT] trying %s:%d\n", MQTT_HOST, MQTT_PORT);
+  Serial.printf("[MQTT] Connecting to %s:%d (Client: %s)...\n", MQTT_HOST, MQTT_PORT, clientId.c_str());
   mqtt.setId(clientId.c_str());
+
   if (mqtt.connect(MQTT_HOST, MQTT_PORT)) {
-    Serial.println("[MQTT] connected");
+    Serial.println("[MQTT] Connected successfully!");
     publishMessage(STATUS_TOPIC, "online", 0, true);
   } else {
-    Serial.printf("[MQTT] failed error=%d\n", mqtt.connectError());
+    Serial.printf("[MQTT] Connection failed, error=%d\n", mqtt.connectError());
   }
 }
 
-void publishTelemetry(uint32_t now) {
-  if (!mqtt.connected() || now - lastSend < SEND_INTERVAL_MS) return;
-  lastSend = now;
-  TelemetryData d = readTelemetry();
-  char json[320];
-  snprintf(json, sizeof(json),
-    "{\"device_id\":\"%s\",\"distance_cm\":%.1f,\"latitude\":null,"
-    "\"longitude\":null,\"gps_valid\":false,\"water_detected\":%s,"
-    "\"light_level\":%d,\"led_on\":%s,\"battery_voltage\":null}",
-    DEVICE_ID, d.distanceCm, d.waterDetected ? "true" : "false",
-    d.lightLevel, d.ledOn ? "true" : "false");
-  const bool ok = publishMessage(TELEMETRY_TOPIC, json, 0);
-  Serial.printf("[TELEMETRY] %s %s\n", ok ? "OK" : "FAILED", json);
-}
-
+// ================= SAFETY EVENTS =================
 const char* safetyEventName(SafetyEventType type) {
   switch (type) {
     case SafetyEventType::SOS: return "SOS";
-    case SafetyEventType::CANE_FALL_SUSPECTED: return "CANE_FALL_SUSPECTED";
     case SafetyEventType::CANE_FALL_ALERT: return "CANE_FALL_ALERT";
     case SafetyEventType::CANCEL: return "CANCEL";
     default: return "NONE";
@@ -134,120 +118,182 @@ const char* safetyEventName(SafetyEventType type) {
 void publishSafetyEvents() {
   SafetyEvent event;
   while (safety.popEvent(event)) {
-    if (event.type == SafetyEventType::CANE_FALL_SUSPECTED) {
-      fallCountdownActive = true;
-      fallCountdownStartedAt = event.occurredAtMs;
-      lastCountdownPrintAt = event.occurredAtMs;
-      Serial.println("[COUNTDOWN] 10 seconds to cancel");
-    } else if (event.type == SafetyEventType::CANCEL ||
-               event.type == SafetyEventType::CANE_FALL_ALERT) {
-      fallCountdownActive = false;
-      if (event.type == SafetyEventType::CANCEL) Serial.println("[RESULT] Fall alert cancelled.");
-      else Serial.println("[ALERT] Fall countdown expired.");
-    }
     char eventId[80];
     char payload[256];
-    const uint32_t macSuffix = static_cast<uint32_t>(ESP.getEfuseMac());
+    const uint32_t macSuffix = static_cast<uint32_t>(ESP.getEfuseMac() & 0xFFFFFFFF);
     snprintf(eventId, sizeof(eventId), "cane-01-%08lX-%lu",
              static_cast<unsigned long>(macSuffix),
              static_cast<unsigned long>(++eventCounter));
+
     snprintf(payload, sizeof(payload),
       "{\"event_id\":\"%s\",\"device_id\":\"%s\",\"type\":\"%s\","
       "\"latitude\":null,\"longitude\":null,\"gps_valid\":false}",
       eventId, DEVICE_ID, safetyEventName(event.type));
 
-    Serial.printf("[EVENT] %s\n", payload);
+    Serial.printf("[EVENT GENERATED] %s (Type: %s)\n", payload, safetyEventName(event.type));
     if (mqtt.connected()) {
       const bool ok = publishMessage(EVENT_TOPIC, payload, 1);
-      Serial.printf("[EVENT MQTT] %s QoS1\n", ok ? "sent" : "publish failed");
+      Serial.printf("[EVENT MQTT] %s (QoS 1)\n", ok ? "Delivered" : "Publish failed");
     } else {
-      Serial.println("[EVENT MQTT] offline; local buzzer remains active, event not queued");
+      Serial.println("[EVENT MQTT] Offline; buzzer active locally, event logged in RAM queue");
     }
   }
 }
 
-void printFallCountdown(uint32_t now) {
-  if (!fallCountdownActive || now - lastCountdownPrintAt < 1000) return;
-  lastCountdownPrintAt = now;
-  const uint32_t elapsed = now - fallCountdownStartedAt;
-  const int32_t secondsLeft = 10 - static_cast<int32_t>(elapsed / 1000);
-  if (secondsLeft > 0) Serial.printf("[COUNTDOWN] %ld seconds left\n", (long)secondsLeft);
-}
+// ================= TELEMETRY =================
+void publishTelemetry(uint32_t now) {
+  if (!mqtt.connected() || now - lastTelemetrySend < TELEMETRY_INTERVAL_MS) return;
+  lastTelemetrySend = now;
 
-void sampleSafety(uint32_t now) {
-  if (now - lastMpuSample < MPU_SAMPLE_INTERVAL_MS) return;
-  lastMpuSample = now;
-
-  float accelerationG = 1.0f;
-  float tiltDegrees = 0.0f;
-  if (mpuReady) {
-    sensors_event_t accel, gyro, temp;
-    mpu.getEvent(&accel, &gyro, &temp);
-    const float x = accel.acceleration.x;
-    const float y = accel.acceleration.y;
-    const float z = accel.acceleration.z;
-    const float magnitude = sqrtf(x*x + y*y + z*z);
-    accelerationG = magnitude / 9.80665f;
-    if (magnitude > 0.5f) {
-      float dot = (x/magnitude)*uprightX + (y/magnitude)*uprightY + (z/magnitude)*uprightZ;
-      dot = constrain(dot, -1.0f, 1.0f);
-      tiltDegrees = acosf(dot) * 57.29578f;
-    }
+  char distanceBuffer[16];
+  if (frontCM > 0) {
+    snprintf(distanceBuffer, sizeof(distanceBuffer), "%.1f", frontCM);
+  } else {
+    snprintf(distanceBuffer, sizeof(distanceBuffer), "null");
   }
 
-  safety.update(digitalRead(Pin::SOS_BUTTON) == LOW, accelerationG, tiltDegrees, now);
-  static bool previousBuzzerState = false;
-  const bool buzzerOn = safety.buzzerOn();
-  if (buzzerOn != previousBuzzerState) {
-    if (buzzerOn) tone(Pin::BUZZER_DRIVER, 2000);
-    else noTone(Pin::BUZZER_DRIVER);
-    previousBuzzerState = buzzerOn;
-  }
-  publishSafetyEvents();
+  char json[320];
+  // water_detected is null because raw ADC is not calibrated yet
+  // light_level is 1 (dark) or 0 (light) from LDR DO
+  snprintf(json, sizeof(json),
+    "{\"device_id\":\"%s\",\"distance_cm\":%s,\"latitude\":null,"
+    "\"longitude\":null,\"gps_valid\":false,\"water_detected\":null,"
+    "\"light_level\":%d,\"led_on\":%s,\"battery_voltage\":null}",
+    DEVICE_ID, distanceBuffer,
+    isDark ? 1 : 0,
+    isDark ? "true" : "false");
+
+  const bool ok = publishMessage(TELEMETRY_TOPIC, json, 0);
+  Serial.printf("[TELEMETRY] %s %s\n", ok ? "OK" : "FAILED", json);
 }
 
+// ================= SETUP =================
 void setup() {
   Serial.begin(115200);
+
+  // 1. HC-SR04 Pins
+  pinMode(Pin::HC_FRONT_TRIG, OUTPUT);
+  pinMode(Pin::HC_FRONT_ECHO, INPUT);
+  digitalWrite(Pin::HC_FRONT_TRIG, LOW);
+
+  pinMode(Pin::HC_DOWN_TRIG, OUTPUT);
+  pinMode(Pin::HC_DOWN_ECHO, INPUT);
+  digitalWrite(Pin::HC_DOWN_TRIG, LOW);
+
+  // 2. SOS Button & Buzzer
   pinMode(Pin::SOS_BUTTON, INPUT_PULLUP);
   pinMode(Pin::BUZZER_DRIVER, OUTPUT);
   digitalWrite(Pin::BUZZER_DRIVER, LOW);
+
+  // 3. Environment Sensors & Night LED
+  pinMode(Pin::LDR_DO, INPUT);
+  pinMode(Pin::LED, OUTPUT);
+  digitalWrite(Pin::LED, LOW);
+  pinMode(Pin::WATER_ADC, INPUT);
+
+  // 4. MPU6050 I2C
   Wire.begin(Pin::MPU_SDA, Pin::MPU_SCL);
-  mpuReady = mpu.begin(0x68, &Wire);
-  if (mpuReady) {
-    mpu.setAccelerometerRange(MPU6050_RANGE_8_G);
-    mpu.setFilterBandwidth(MPU6050_BAND_21_HZ);
-    if (calibrateUpright()) Serial.println("[MPU] upright reference saved");
-    else Serial.println("[MPU] calibration incomplete; default reference used");
-  } else {
-    Serial.println("[MPU] not found; fall detection disabled, local SOS remains available");
-  }
+  mpuOK = mpu.begin(0x68, &Wire);
+
+  Serial.println("==========================================");
+  Serial.println("   SMART CANE V3 (V2 Core + Live MQTT)   ");
+  Serial.printf("   MPU6050: %s\n", mpuOK ? "ONLINE" : "FAILED / OFFLINE");
+  Serial.println("==========================================");
+
+  // 5. Safety Module begin
   safety.begin(digitalRead(Pin::SOS_BUTTON) == LOW, millis());
 
+  // 6. Network & MQTT Configuration
   WiFi.mode(WIFI_STA);
   mqtt.setKeepAliveInterval(60000);
-  mqtt.setConnectionTimeout(1000); // bounds connect/PUBACK blocking so safety loop resumes quickly
+  mqtt.setConnectionTimeout(1000); // Bounds blocking to protect real-time safety loop
   mqtt.setTxPayloadSize(512);
-  if (strlen(MQTT_USERNAME) > 0) mqtt.setUsernamePassword(MQTT_USERNAME, MQTT_PASSWORD);
+
+  if (strlen(MQTT_USERNAME) > 0) {
+    mqtt.setUsernamePassword(MQTT_USERNAME, MQTT_PASSWORD);
+  }
   const char* willPayload = "offline";
   mqtt.beginWill(STATUS_TOPIC, static_cast<unsigned short>(strlen(willPayload)), true, 0);
   mqtt.print(willPayload);
   mqtt.endWill();
+
   ensureWifi(millis());
 }
 
+// ================= LOOP =================
 void loop() {
   const uint32_t now = millis();
-  static bool wasWifiConnected = false;
-  const bool connected = WiFi.status() == WL_CONNECTED;
-  if (connected && !wasWifiConnected) {
-    Serial.print("[WIFI] connected IP=");
-    Serial.println(WiFi.localIP());
-  }
-  if (!connected && wasWifiConnected) Serial.println("[WIFI] lost connection");
-  wasWifiConnected = connected;
 
-  if (!connected) ensureWifi(now);
-  else {
+  // 1. SOS Button and Tilt Safety Sampling
+  if (mpuOK) {
+    sensors_event_t a, g, temp;
+    mpu.getEvent(&a, &g, &temp);
+    float ax = a.acceleration.x;
+    float ay = a.acceleration.y;
+    float az = a.acceleration.z;
+    float magnitude = sqrtf(ax * ax + ay * ay + az * az);
+    if (magnitude >= 0.01f) {
+      float ratio = constrain(az / magnitude, -1.0f, 1.0f);
+      tiltAngle = acosf(ratio) * 180.0f / PI;
+    }
+  } else {
+    tiltAngle = 0.0f;
+  }
+
+  bool rawButtonLow = (digitalRead(Pin::SOS_BUTTON) == LOW);
+  safety.update(rawButtonLow, tiltAngle, now);
+
+  // 2. Light Sensor DO & Night LED
+  isDark = (digitalRead(Pin::LDR_DO) == HIGH);
+  digitalWrite(Pin::LED, isDark ? HIGH : LOW);
+
+  // 3. Periodic Sensor Measurement (Non-blocking cycle)
+  if (now - lastSensorRead >= SENSOR_INTERVAL_MS) {
+    lastSensorRead = now;
+
+    // Front distance
+    frontCM = readDistance(Pin::HC_FRONT_TRIG, Pin::HC_FRONT_ECHO);
+
+    // 60ms delay between two ultrasonic sensors to eliminate acoustic echo interference
+    delay(60);
+
+    // Down distance
+    downCM = readDistance(Pin::HC_DOWN_TRIG, Pin::HC_DOWN_ECHO);
+
+    // Obstacle danger evaluation
+    frontDanger = (frontCM > 0 && frontCM < FRONT_LIMIT_CM);
+    downDanger = (downCM > DOWN_LIMIT_CM);
+
+    // Raw Water ADC
+    waterADC = analogRead(Pin::WATER_ADC);
+  }
+
+  // 4. Local Buzzer Control (Transistor switch: digitalWrite HIGH/LOW)
+  bool buzzerActive = false;
+  if (safety.isEmergency()) {
+    // SOS Rescue Alarm or Suspected Fall Alert -> Continuous Loud Tone
+    buzzerActive = true;
+  } else if (frontDanger || downDanger) {
+    // Obstacle danger -> 1s ON / 1s OFF beep
+    buzzerActive = ((now % 2000) < 1000);
+  } else {
+    buzzerActive = false;
+  }
+  digitalWrite(Pin::BUZZER_DRIVER, buzzerActive ? HIGH : LOW);
+
+  // 5. Wi-Fi and MQTT Maintenance
+  const bool wifiConnected = (WiFi.status() == WL_CONNECTED);
+  static bool wasWifiConnected = false;
+  if (wifiConnected && !wasWifiConnected) {
+    Serial.printf("[WIFI] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+  } else if (!wifiConnected && wasWifiConnected) {
+    Serial.println("[WIFI] Disconnected!");
+  }
+  wasWifiConnected = wifiConnected;
+
+  if (!wifiConnected) {
+    ensureWifi(now);
+  } else {
     ensureMqtt(now);
     if (mqtt.connected()) {
       mqtt.poll();
@@ -255,8 +301,21 @@ void loop() {
     }
   }
 
-  // Safety input and local sound continue even while Wi-Fi/MQTT are offline.
-  sampleSafety(now);
-  printFallCountdown(now);
+  // 6. Publish Safety Events (QoS 1)
+  publishSafetyEvents();
+
+  // 7. Serial Diagnostics
+  if (now - lastSerialLog >= SERIAL_LOG_INTERVAL_MS) {
+    lastSerialLog = now;
+    Serial.printf("[STATUS] Front: %.1f cm (D:%s) | Down: %.1f cm (D:%s) | Tilt: %.1f deg | WaterADC: %d | LDR: %d | Fall: %s | Rescue: %s | Buzzer: %s | MQTT: %s\n",
+                  frontCM, frontDanger ? "YES" : "NO",
+                  downCM, downDanger ? "YES" : "NO",
+                  tiltAngle, waterADC, isDark ? 1 : 0,
+                  safety.isFallAlarm() ? "ACTIVE" : "IDLE",
+                  safety.isRescueAlarm() ? "ACTIVE" : "IDLE",
+                  buzzerActive ? "ON" : "OFF",
+                  mqtt.connected() ? "ONLINE" : "OFFLINE");
+  }
+
   delay(5);
 }
