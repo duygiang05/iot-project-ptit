@@ -1180,6 +1180,9 @@ window.addEventListener('DOMContentLoaded', () => {
   syncSlidersFromState();
   updateUI();
 
+  // Tự động kết nối LIVE tới Backend Spring Boot nếu đang hoạt động
+  backendManager.connect('http://localhost:8081');
+
   // Simulation jitter only runs when NOT in Live mode
   setInterval(() => {
     if (!backendManager.isLive && state.safety.is_online) {
