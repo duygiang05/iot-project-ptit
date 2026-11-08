@@ -35,13 +35,14 @@ class MessageServiceTest {
 
   @Test void validTelemetryIsPersisted() {
     service.process("smartcane/cane-01/telemetry", """
-        {"device_id":"cane-01","distance_cm":43.5,"gps_valid":false,
+        {"device_id":"cane-01","distance_cm":43.5,"distance_down_cm":18.2,"gps_valid":false,
          "water_detected":false,"light_level":1200,"led_on":true,"battery_voltage":null}
         """);
     var capture = ArgumentCaptor.forClass(TelemetryRecord.class);
     verify(telemetry).save(capture.capture());
     assertEquals("cane-01", capture.getValue().deviceId);
     assertEquals(43.5, capture.getValue().distanceCm);
+    assertEquals(18.2, capture.getValue().downDistanceCm);
     assertNull(capture.getValue().batteryVoltage);
 
     var eventCapture = ArgumentCaptor.forClass(RealtimeSaved.class);

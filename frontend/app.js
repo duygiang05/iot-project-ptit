@@ -16,6 +16,7 @@ const state = {
     device_id: "cane-01",
     timestamp: new Date().toISOString(),
     distance_cm: 85.0,
+    distance_down_cm: 12.0,
     water_detected: false,
     water_adc: 340,
     light_level: 2850,
@@ -282,36 +283,90 @@ function updateUI() {
     emergencyBanner.style.background = '';
   }
 
-  // 3. Card 1: Khoảng Cách Vật Cản (HC-SR04 V2 Logic)
+  // 3. Card 1: Cảm Biến Siêu Âm (Trước & Dưới - HC-SR04 V2 Logic)
   const valDistance = document.getElementById('val-distance');
   const barDistance = document.getElementById('bar-distance');
   const badgeDistance = document.getElementById('badge-distance');
+
+  const valDistanceDown = document.getElementById('val-distance-down');
+  const barDistanceDown = document.getElementById('bar-distance-down');
+  const badgeDistanceDown = document.getElementById('badge-distance-down');
+
   const noteDistance = document.getElementById('note-distance');
 
+  let frontDanger = false;
+  let downDanger = false;
+
+  // 3a. Cảm biến phía trước (GPIO 25/26)
   if (t.distance_cm === null || t.distance_cm === undefined) {
-    valDistance.textContent = '--';
-    barDistance.style.width = '0%';
-    badgeDistance.className = 'state-badge';
-    badgeDistance.textContent = 'CHƯA XÁC ĐỊNH';
-    noteDistance.textContent = 'Không có vật cản / Timeout';
+    if (valDistance) valDistance.textContent = '--';
+    if (barDistance) barDistance.style.width = '0%';
+    if (badgeDistance) {
+      badgeDistance.className = 'state-badge';
+      badgeDistance.textContent = 'CHƯA XÁC ĐỊNH';
+    }
   } else {
     const dist = Number(t.distance_cm);
-    valDistance.textContent = dist.toFixed(1);
+    if (valDistance) valDistance.textContent = dist.toFixed(1);
     const distPercent = Math.min(100, Math.max(5, (dist / 200) * 100));
-    barDistance.style.width = `${distPercent}%`;
+    if (barDistance) barDistance.style.width = `${distPercent}%`;
 
-    if (dist < 50.0) {
+    if (dist > 0 && dist < 50.0) {
+      frontDanger = true;
+      if (barDistance) barDistance.className = "progress-bar progress-danger";
+      if (badgeDistance) {
+        badgeDistance.className = "state-badge danger";
+        badgeDistance.textContent = "NGUY HIỂM (<50cm)";
+      }
+    } else {
+      if (barDistance) barDistance.className = "progress-bar progress-safe";
+      if (badgeDistance) {
+        badgeDistance.className = "state-badge safe";
+        badgeDistance.textContent = "AN TOÀN (≥50cm)";
+      }
+    }
+  }
+
+  // 3b. Cảm biến hướng xuống (GPIO 18/19 - Ngưỡng hố > 25cm)
+  if (t.distance_down_cm === null || t.distance_down_cm === undefined) {
+    if (valDistanceDown) valDistanceDown.textContent = '--';
+    if (barDistanceDown) barDistanceDown.style.width = '0%';
+    if (badgeDistanceDown) {
+      badgeDistanceDown.className = 'state-badge';
+      badgeDistanceDown.textContent = 'CHƯA XÁC ĐỊNH';
+    }
+  } else {
+    const distDown = Number(t.distance_down_cm);
+    if (valDistanceDown) valDistanceDown.textContent = distDown.toFixed(1);
+    const distDownPercent = Math.min(100, Math.max(5, (distDown / 100) * 100));
+    if (barDistanceDown) barDistanceDown.style.width = `${distDownPercent}%`;
+
+    if (distDown > 25.0) {
+      downDanger = true;
+      if (barDistanceDown) barDistanceDown.className = "progress-bar progress-danger";
+      if (badgeDistanceDown) {
+        badgeDistanceDown.className = "state-badge danger";
+        badgeDistanceDown.textContent = "CẢNH BÁO HỐ (>25cm)";
+      }
+    } else {
+      if (barDistanceDown) barDistanceDown.className = "progress-bar progress-safe";
+      if (badgeDistanceDown) {
+        badgeDistanceDown.className = "state-badge safe";
+        badgeDistanceDown.textContent = "MẶT ĐẤT AN TOÀN";
+      }
+    }
+  }
+
+  // 3c. Trạng thái còi tổng thể theo logic V2
+  if (noteDistance) {
+    if (frontDanger || downDanger) {
       s.obstacle_level = "DANGER";
-      barDistance.className = "progress-bar progress-danger";
-      badgeDistance.className = "state-badge danger";
-      badgeDistance.textContent = "NGUY HIỂM (<50cm)";
-      noteDistance.textContent = "Còi cảnh báo 1s ON / 1s OFF";
+      noteDistance.textContent = "Còi cảnh báo 1s ON / 1s OFF (" + (frontDanger && downDanger ? "Vật cản & Hố" : (frontDanger ? "Vật cản <50cm" : "Hố/Bước hụt >25cm")) + ")";
+      noteDistance.style.color = "#ef4444";
     } else {
       s.obstacle_level = "SAFE";
-      barDistance.className = "progress-bar progress-safe";
-      badgeDistance.className = "state-badge safe";
-      badgeDistance.textContent = "AN TOÀN (≥50cm)";
-      noteDistance.textContent = "Còi im lặng";
+      noteDistance.textContent = "Còi im lặng (Đường thông thoáng & mặt đất an toàn)";
+      noteDistance.style.color = "#94a3b8";
     }
   }
 
@@ -515,6 +570,7 @@ function updateUI() {
       device_id: t.device_id,
       timestamp: t.timestamp,
       distance_cm: t.distance_cm,
+      distance_down_cm: t.distance_down_cm,
       water_detected: t.water_detected,
       water_adc: backendManager.isLive ? null : t.water_adc,
       light_level: t.light_level,
@@ -1115,6 +1171,9 @@ const backendManager = {
 
     const rawDist = (payload.distanceCm !== undefined) ? payload.distanceCm : payload.distance_cm;
     t.distance_cm = (rawDist !== undefined && rawDist !== null) ? parseFloat(rawDist) : null;
+
+    const rawDown = (payload.downDistanceCm !== undefined) ? payload.downDistanceCm : payload.distance_down_cm;
+    t.distance_down_cm = (rawDown !== undefined && rawDown !== null) ? parseFloat(rawDown) : null;
 
     const rawWater = (payload.waterDetected !== undefined) ? payload.waterDetected : payload.water_detected;
     t.water_detected = (rawWater !== undefined && rawWater !== null) ? Boolean(rawWater) : null;

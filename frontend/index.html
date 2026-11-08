@@ -94,24 +94,44 @@
     <!-- 1. Hàng thẻ số liệu cảm biến (Telemetry Cards) -->
     <section class="telemetry-grid" aria-label="Các thông số đo cảm biến">
       
-      <!-- Card: Khoảng cách vật cản (HC-SR04) -->
+      <!-- Card: Cảm biến khoảng cách siêu âm (Trước & Dưới) -->
       <div class="glass-panel telemetry-card card-distance">
         <div class="card-header">
-          <span class="card-title">📏 Khoảng Cách Vật Cản</span>
-          <span class="card-owner-tag">Tùng (HC-SR04)</span>
+          <span class="card-title">📏 Cảm Biến Siêu Âm</span>
+          <span class="card-owner-tag">2x HC-SR04</span>
         </div>
-        <div class="card-body">
-          <div class="value-display">
-            <span id="val-distance" class="metric-number">--</span>
-            <span class="metric-unit">cm</span>
+        <div class="card-body" style="display: flex; flex-direction: column; gap: 8px;">
+          <!-- Cảm biến Trước -->
+          <div style="background: rgba(255,255,255,0.03); padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; color: var(--text-dim); margin-bottom: 2px;">
+              <span>Phía trước (GPIO 25/26):</span>
+              <span id="badge-distance" class="state-badge safe" style="padding: 1px 6px; font-size: 0.68rem;">AN TOÀN</span>
+            </div>
+            <div class="value-display" style="margin: 0 0 4px 0;">
+              <span id="val-distance" class="metric-number" style="font-size: 1.55rem;">--</span>
+              <span class="metric-unit">cm</span>
+            </div>
+            <div class="progress-container" style="height: 4px; margin-top: 2px;">
+              <div id="bar-distance" class="progress-bar progress-safe" style="width: 50%;"></div>
+            </div>
           </div>
-          <div class="progress-container">
-            <div id="bar-distance" class="progress-bar progress-safe" style="width: 50%;"></div>
+          <!-- Cảm biến Dưới -->
+          <div style="background: rgba(255,255,255,0.03); padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.05);">
+            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.75rem; color: var(--text-dim); margin-bottom: 2px;">
+              <span>Hướng xuống (GPIO 18/19):</span>
+              <span id="badge-distance-down" class="state-badge safe" style="padding: 1px 6px; font-size: 0.68rem;">MẶT ĐẤT</span>
+            </div>
+            <div class="value-display" style="margin: 0 0 4px 0;">
+              <span id="val-distance-down" class="metric-number" style="font-size: 1.55rem;">--</span>
+              <span class="metric-unit">cm</span>
+            </div>
+            <div class="progress-container" style="height: 4px; margin-top: 2px;">
+              <div id="bar-distance-down" class="progress-bar progress-safe" style="width: 25%;"></div>
+            </div>
           </div>
         </div>
-        <div class="card-footer">
-          <span id="badge-distance" class="state-badge safe">AN TOÀN</span>
-          <span id="note-distance" style="font-size: 0.74rem;">Mô-tơ: Không rung</span>
+        <div class="card-footer" style="padding-top: 6px;">
+          <span id="note-distance" style="font-size: 0.74rem;">Còi im lặng</span>
         </div>
       </div>
 
@@ -245,8 +265,12 @@
               <span class="spec-val" style="color: #fff;">GPIO 32 (220Ω)</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">📏 HC-SR04 Trig/Echo (Tùng)</span>
+              <span class="spec-label">📏 HC-SR04 Trước (Vật cản)</span>
               <span class="spec-val">GPIO 25 / 26</span>
+            </div>
+            <div class="spec-item">
+              <span class="spec-label">⬇️ HC-SR04 Dưới (Báo hố)</span>
+              <span class="spec-val">GPIO 18 / 19</span>
             </div>
             <div class="spec-item">
               <span class="spec-label">📳 Mô tơ rung (Tùng)</span>

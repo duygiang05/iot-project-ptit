@@ -7,7 +7,7 @@ public class TelemetryRecord {
  @Column(nullable=false) public String deviceId;
  @Column(nullable=false) public Instant receivedAt;
  public Instant deviceTimestamp;
- public Double distanceCm, latitude, longitude, batteryVoltage;
+ public Double distanceCm, downDistanceCm, latitude, longitude, batteryVoltage;
  public Boolean gpsValid, waterDetected, ledOn;
  public Integer lightLevel;
  protected TelemetryRecord() {}

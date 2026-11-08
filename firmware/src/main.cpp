@@ -152,14 +152,21 @@ void publishTelemetry(uint32_t now) {
     snprintf(distanceBuffer, sizeof(distanceBuffer), "null");
   }
 
-  char json[320];
+  char downDistanceBuffer[16];
+  if (downCM > 0) {
+    snprintf(downDistanceBuffer, sizeof(downDistanceBuffer), "%.1f", downCM);
+  } else {
+    snprintf(downDistanceBuffer, sizeof(downDistanceBuffer), "null");
+  }
+
+  char json[350];
   // water_detected is null because raw ADC is not calibrated yet
   // light_level is 1 (dark) or 0 (light) from LDR DO
   snprintf(json, sizeof(json),
-    "{\"device_id\":\"%s\",\"distance_cm\":%s,\"latitude\":null,"
+    "{\"device_id\":\"%s\",\"distance_cm\":%s,\"distance_down_cm\":%s,\"latitude\":null,"
     "\"longitude\":null,\"gps_valid\":false,\"water_detected\":null,"
     "\"light_level\":%d,\"led_on\":%s,\"battery_voltage\":null}",
-    DEVICE_ID, distanceBuffer,
+    DEVICE_ID, distanceBuffer, downDistanceBuffer,
     isDark ? 1 : 0,
     isDark ? "true" : "false");
 

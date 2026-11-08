@@ -58,6 +58,7 @@ public class MessageService {
    TelemetryRecord t=new TelemetryRecord(id,Instant.now());
    t.deviceTimestamp=optionalTimestamp(n);
    t.distanceCm=optionalDouble(n,"distance_cm",0.0,1000.0);
+   t.downDistanceCm=optionalDouble(n,"distance_down_cm",0.0,1000.0);
    t.latitude=optionalDouble(n,"latitude",-90.0,90.0);t.longitude=optionalDouble(n,"longitude",-180.0,180.0);
    t.gpsValid=optionalBool(n,"gps_valid");t.waterDetected=optionalBool(n,"water_detected");
    t.ledOn=optionalBool(n,"led_on");t.lightLevel=optionalInt(n,"light_level");

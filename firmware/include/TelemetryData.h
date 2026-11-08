@@ -2,7 +2,8 @@
 
 // Shared telemetry structure for real sensor data
 struct TelemetryData {
-  float distanceCm = -1.0f; // -1 indicates invalid measurement or timeout (mapped to null in MQTT)
+  float distanceCm = -1.0f;     // -1 indicates invalid measurement or timeout
+  float downDistanceCm = -1.0f; // -1 indicates invalid measurement or timeout
   bool gpsValid = false;
   bool waterDetected = false;
   bool hasWaterDetected = false; // whether water detection is calibrated
