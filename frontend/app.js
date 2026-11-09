@@ -9,6 +9,7 @@ const DEFAULT_COORDS = {
   lng: 105.7876,
   name: "Học viện Công nghệ Bưu chính Viễn thông (PTIT) - Hà Đông, Hà Nội"
 };
+const TILT_WARNING_DEG = 70;
 
 // Trạng thái hệ thống (State)
 const state = {
@@ -17,13 +18,19 @@ const state = {
     timestamp: new Date().toISOString(),
     distance_cm: 85.0,
     distance_down_cm: 12.0,
+    tilt_angle: 8.0,
     water_detected: false,
     water_adc: 340,
     light_level: 2850,
     led_on: false,
-    latitude: DEFAULT_COORDS.lat,
-    longitude: DEFAULT_COORDS.lng,
-    gps_valid: true,
+    latitude: null,
+    longitude: null,
+    gps_valid: false,
+    motor_on: false,
+    fall_warning: false,
+    fall_warning_remaining_ms: 0,
+    fall_warning_started_at: null,
+    sos_active: false,
     battery_voltage: 4.12,
     battery_percent: 94,
     status: "NORMAL"
@@ -189,8 +196,16 @@ function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
 // ============================================================================
 // ÂM THANH CẢNH BÁO (WEB AUDIO API)
 // ============================================================================
+let lastAlarmBeepAt = 0;
+
 function playAlarmBeep(type = 'danger') {
   if (!state.config.sound_enabled) return;
+  // updateUI can run from both SSE telemetry and the local countdown timer.
+  // Throttle browser audio so a prolonged SOS/fall warning cannot create an
+  // oscillator on every render and freeze the dashboard.
+  const now = Date.now();
+  if (now - lastAlarmBeepAt < 1000) return;
+  lastAlarmBeepAt = now;
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
@@ -224,9 +239,20 @@ function playAlarmBeep(type = 'danger') {
 // ============================================================================
 // CẬP NHẬT GIAO DIỆN (UI RENDER)
 // ============================================================================
+function getFallWarningRemainingMs() {
+  if (!state.telemetry.fall_warning) return 0;
+  const serverMs = Number(state.telemetry.fall_warning_remaining_ms) || 0;
+  const startedAt = state.telemetry.fall_warning_started_at;
+  if (!startedAt) return serverMs || 10000;
+  const localMs = Math.max(0, 10000 - (Date.now() - startedAt));
+  return serverMs > 0 ? Math.min(serverMs, localMs) : localMs;
+}
+
 function updateUI() {
   const t = state.telemetry;
   const s = state.safety;
+  const liveSos = s.is_online && s.sos;
+  const liveFall = s.is_online && (s.fall_alert || t.fall_warning || Number(t.tilt_angle) >= TILT_WARNING_DEG);
 
   // 1. Header & Online/Offline
   const statusDot = document.getElementById('status-dot');
@@ -234,9 +260,12 @@ function updateUI() {
   const lastSync = document.getElementById('last-sync-time');
 
   if (s.is_online) {
-    if (s.sos || s.fall_alert) {
+    if (liveSos) {
       statusDot.className = 'status-dot danger';
       statusText.textContent = 'BÁO ĐỘNG';
+    } else if (liveFall) {
+      statusDot.className = 'status-dot warning';
+      statusText.textContent = 'CẢNH BÁO GẬY ĐỔ';
     } else {
       statusDot.className = 'status-dot pulsing';
       statusText.textContent = 'TRỰC TUYẾN';
@@ -246,33 +275,28 @@ function updateUI() {
     statusText.textContent = backendManager.isLive ? 'MẤT KẾT NỐI (OFFLINE)' : 'MÔ PHỎNG NỘI BỘ';
   }
 
-  if (t.timestamp) {
-    try {
-      const dt = new Date(t.timestamp);
-      lastSync.textContent = dt.toLocaleTimeString('vi-VN');
-    } catch (e) {
-      lastSync.textContent = '--:--:--';
-    }
-  }
+  if (lastSync) lastSync.textContent = new Date().toLocaleTimeString('vi-VN');
 
   // 2. Banner Cảnh Báo Khẩn Cấp
   const emergencyBanner = document.getElementById('emergency-banner');
   const emergencyTitle = document.getElementById('emergency-title');
   const emergencyDesc = document.getElementById('emergency-desc');
 
-  if (s.sos) {
+  if (liveSos) {
     emergencyBanner.classList.add('active');
     emergencyBanner.style.background = '';
     emergencyTitle.textContent = '🚨 BÁO ĐỘNG KHẨN CẤP: NÚT SOS ĐÃ NHẤN!';
-    emergencyDesc.textContent = 'Người dùng đã nhấn giữ nút SOS khẩn cấp (5 giây). Hệ thống đã ghi nhận cảnh báo trên hệ thống!';
+    emergencyDesc.textContent = 'Người dùng đã nhấn giữ nút SOS khẩn cấp (3 giây). Hệ thống đã ghi nhận cảnh báo trên hệ thống!';
     playAlarmBeep('danger');
-  } else if (s.fall_alert) {
+  } else if (liveFall) {
     emergencyBanner.classList.add('active');
-    emergencyBanner.style.background = '';
-    emergencyTitle.textContent = '⚠️ CẢNH BÁO: NGHI NGỜ GẬY BỊ NGÃ / ĐỔ!';
-    emergencyDesc.textContent = 'Cảm biến MPU6050 phát hiện gậy nghiêng ≥65° liên tục hơn 2 giây. Còi báo động liên tục đã kích hoạt trên gậy!';
-    playAlarmBeep('danger');
-  } else if (t.water_detected === true) {
+    emergencyBanner.style.background = 'linear-gradient(135deg, #b45309 0%, #92400e 100%)';
+    emergencyTitle.textContent = '⚠️ CẢNH BÁO: GẬY ĐANG NGHIÊNG!';
+    const remainingMs = getFallWarningRemainingMs();
+    const remainingSec = Math.ceil(remainingMs / 1000);
+    emergencyDesc.textContent = `Góc nghiêng ${Number(t.tilt_angle).toFixed(1)}° — hãy dựng gậy lại. Tự chuyển SOS sau ${remainingSec > 0 ? remainingSec : 10} giây nếu không điều chỉnh.`;
+    playAlarmBeep('water');
+  } else if (false) {
     emergencyBanner.classList.add('active');
     emergencyBanner.style.background = 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)';
     emergencyTitle.textContent = '💧 CẢNH BÁO MÔI TRƯỜNG: TIẾP XÚC NƯỚC!';
@@ -361,7 +385,7 @@ function updateUI() {
   if (noteDistance) {
     if (frontDanger || downDanger) {
       s.obstacle_level = "DANGER";
-      noteDistance.textContent = "Còi cảnh báo 1s ON / 1s OFF (" + (frontDanger && downDanger ? "Vật cản & Hố" : (frontDanger ? "Vật cản <50cm" : "Hố/Bước hụt >25cm")) + ")";
+      noteDistance.textContent = "Còi cảnh báo 0,1s ON / 0,1s OFF (" + (frontDanger && downDanger ? "Vật cản & Hố" : (frontDanger ? "Vật cản <50cm" : "Hố/Bước hụt >25cm")) + ")";
       noteDistance.style.color = "#ef4444";
     } else {
       s.obstacle_level = "SAFE";
@@ -466,27 +490,39 @@ function updateUI() {
 
   // 6. Card 4: Gia tốc MPU6050 & SOS
   const valSafety = document.getElementById('val-safety');
+  const valTilt = document.getElementById('val-tilt');
+  const barTilt = document.getElementById('bar-tilt');
   const badgeSafety = document.getElementById('badge-safety');
   const noteSafety = document.getElementById('note-safety');
 
-  if (s.sos) {
+  const tiltAngle = Number.isFinite(Number(t.tilt_angle)) ? Number(t.tilt_angle) : null;
+  if (valTilt) valTilt.textContent = tiltAngle === null ? '--' : tiltAngle.toFixed(1);
+  if (barTilt) {
+    barTilt.style.width = tiltAngle === null ? '0%' : `${Math.min(100, Math.max(0, tiltAngle / 90 * 100))}%`;
+    barTilt.className = `progress-bar ${tiltAngle !== null && tiltAngle >= TILT_WARNING_DEG ? 'progress-danger' : 'progress-safe'}`;
+  }
+
+  if (liveSos) {
     valSafety.textContent = "SOS ACTIVE";
     valSafety.style.color = "#ef4444";
     badgeSafety.className = "state-badge danger";
     badgeSafety.textContent = "KHẨN CẤP";
     noteSafety.textContent = "Còi cứu hộ liên tục";
-  } else if (s.fall_alert) {
+  } else if (liveFall) {
     valSafety.textContent = "GẬY ĐỔ";
     valSafety.style.color = "#f59e0b";
     badgeSafety.className = "state-badge warning";
     badgeSafety.textContent = "CẢNH BÁO GẬY ĐỔ";
-    noteSafety.textContent = "Nghiêng ≥65° (>2s)";
+    // Render from the browser clock so the countdown continues between MQTT
+    // packets and does not freeze when SSE/REST delivery is delayed.
+    const remainingSec = Math.ceil(getFallWarningRemainingMs() / 1000);
+    noteSafety.textContent = `Góc ${tiltAngle === null ? '--' : tiltAngle.toFixed(1)}° — chuyển SOS sau ${remainingSec > 0 ? remainingSec : 10}s`;
   } else {
     valSafety.textContent = "ỔN ĐỊNH";
     valSafety.style.color = "#f8fafc";
     badgeSafety.className = "state-badge safe";
     badgeSafety.textContent = "BÌNH THƯỜNG";
-    noteSafety.textContent = "Góc nghiêng gậy thẳng";
+    noteSafety.textContent = `Góc nghiêng ${tiltAngle === null ? '--' : tiltAngle.toFixed(1)}° (an toàn <${TILT_WARNING_DEG}°)`;
   }
 
   // 7. Card 5: Mức Pin 18650
@@ -494,26 +530,38 @@ function updateUI() {
   const valBatteryVolt = document.getElementById('val-battery-volt');
   const barBattery = document.getElementById('bar-battery');
 
-  if (backendManager.isLive && (t.battery_voltage === null || t.battery_voltage === undefined)) {
-    valBattery.textContent = "--";
-    valBatteryVolt.textContent = "Chưa kết nối";
-    barBattery.style.width = "0%";
-    barBattery.className = "progress-bar";
-  } else {
-    const volt = t.battery_voltage !== null ? Number(t.battery_voltage) : 4.12;
-    valBattery.textContent = `${t.battery_percent || 94}%`;
-    valBatteryVolt.textContent = `${volt.toFixed(2)} V`;
-    barBattery.style.width = `${t.battery_percent || 94}%`;
-    barBattery.className = "progress-bar progress-safe";
+  if (valBattery && valBatteryVolt && barBattery) {
+    if (backendManager.isLive && (t.battery_voltage === null || t.battery_voltage === undefined)) {
+      valBattery.textContent = "--";
+      valBatteryVolt.textContent = "Chưa kết nối";
+      barBattery.style.width = "0%";
+      barBattery.className = "progress-bar";
+    } else {
+      const volt = t.battery_voltage !== null ? Number(t.battery_voltage) : 4.12;
+      valBattery.textContent = `${t.battery_percent || 94}%`;
+      valBatteryVolt.textContent = `${volt.toFixed(2)} V`;
+      barBattery.style.width = `${t.battery_percent || 94}%`;
+      barBattery.className = "progress-bar progress-safe";
+    }
   }
 
   // 8. Bản đồ Leaflet & GPS
   const badgeGeofence = document.getElementById('badge-geofence');
+  const badgeGps = document.getElementById('badge-gps');
+  const badgeMotor = document.getElementById('badge-motor');
   const geofenceDistText = document.getElementById('geofence-dist-text');
+  const hasValidGps = Boolean(t.gps_valid) && t.latitude !== null && t.longitude !== null;
+
+  if (badgeGps) {
+    badgeGps.className = hasValidGps ? 'state-badge safe' : 'state-badge';
+    badgeGps.textContent = hasValidGps ? 'GPS: FIX' : 'GPS: CHƯA CÓ FIX';
+  }
+  if (badgeMotor) {
+    badgeMotor.className = t.motor_on ? 'state-badge warning' : 'state-badge safe';
+    badgeMotor.textContent = t.motor_on ? 'RUNG: BẬT' : 'RUNG: TẮT';
+  }
 
   if (map && caneMarker) {
-    const hasValidGps = Boolean(t.gps_valid) && t.latitude !== null && t.longitude !== null;
-
     if (backendManager.isLive && !hasValidGps) {
       // Live mode without valid GPS -> hide marker and indicate clearly
       if (map.hasLayer(caneMarker)) map.removeLayer(caneMarker);
@@ -571,6 +619,7 @@ function updateUI() {
       timestamp: t.timestamp,
       distance_cm: t.distance_cm,
       distance_down_cm: t.distance_down_cm,
+      tilt_angle: t.tilt_angle,
       water_detected: t.water_detected,
       water_adc: backendManager.isLive ? null : t.water_adc,
       light_level: t.light_level,
@@ -578,6 +627,9 @@ function updateUI() {
       latitude: t.latitude,
       longitude: t.longitude,
       gps_valid: t.gps_valid,
+      motor_on: t.motor_on,
+      fall_warning: t.fall_warning,
+      fall_warning_remaining_ms: t.fall_warning_remaining_ms,
       battery_voltage: t.battery_voltage,
       status: s.sos ? "SOS_ALERT" : (s.fall_alert ? "FALL_ALERT" : t.status)
     };
@@ -661,6 +713,7 @@ function applyScenario(scenarioId) {
   switch (scenarioId) {
     case 'normal':
       t.distance_cm = 165.0;
+      t.tilt_angle = 8.0;
       t.water_detected = false;
       t.water_adc = 310;
       t.light_level = 3200;
@@ -676,6 +729,7 @@ function applyScenario(scenarioId) {
 
     case 'obstacle_danger':
       t.distance_cm = 32.5;
+      t.tilt_angle = 8.0;
       t.water_detected = false;
       t.water_adc = 290;
       s.sos = false;
@@ -686,6 +740,7 @@ function applyScenario(scenarioId) {
 
     case 'water_warning':
       t.water_detected = true;
+      t.tilt_angle = 8.0;
       t.water_adc = 2650;
       t.distance_cm = 85.0;
       s.sos = false;
@@ -696,6 +751,7 @@ function applyScenario(scenarioId) {
 
     case 'night_mode':
       t.light_level = 820;
+      t.tilt_angle = 8.0;
       t.led_on = true;
       t.water_detected = false;
       t.water_adc = 280;
@@ -706,17 +762,19 @@ function applyScenario(scenarioId) {
       break;
 
     case 'sos_emergency':
+      t.tilt_angle = 8.0;
       s.sos = true;
       s.fall_alert = false;
       s.is_online = true;
-      addEventLog('SOS_EVENT', 'BÁO ĐỘNG SOS KHẨN CẤP', 'Người dùng nhấn giữ nút SOS 5 giây gọi trợ giúp', 'danger');
+      addEventLog('SOS_EVENT', 'BÁO ĐỘNG SOS KHẨN CẤP', 'Người dùng nhấn giữ nút SOS 3 giây gọi trợ giúp', 'danger');
       break;
 
     case 'cane_fall':
+      t.tilt_angle = 88.0;
       s.sos = false;
       s.fall_alert = true;
       s.is_online = true;
-      addEventLog('CANE_FALL', 'Nghi Ngờ Gậy Bị Ngã / Đổ', 'Góc nghiêng gậy ≥65° liên tục hơn 2 giây', 'warning');
+      addEventLog('CANE_FALL', 'Nghi Ngờ Gậy Bị Ngã / Đổ', `Góc nghiêng gậy ≥${TILT_WARNING_DEG}° liên tục 10 giây`, 'warning');
       break;
 
     case 'geofence_out':
@@ -790,7 +848,7 @@ function setupEventListeners() {
       if (backendManager.isLive) return;
       const val = parseInt(e.target.value);
       state.telemetry.water_adc = val;
-      state.telemetry.water_detected = val >= 1500;
+      state.telemetry.water_detected = val >= 250;
       document.getElementById('lbl-slider-water').textContent = `${val} ADC`;
       document.getElementById('chk-water').checked = state.telemetry.water_detected;
       updateUI();
@@ -840,7 +898,27 @@ function setupEventListeners() {
 
   const btnDismissAlert = document.getElementById('btn-dismiss-alert');
   if (btnDismissAlert) {
-    btnDismissAlert.addEventListener('click', () => {
+    btnDismissAlert.addEventListener('click', async () => {
+      btnDismissAlert.disabled = true;
+      btnDismissAlert.textContent = 'Đang gửi lệnh...';
+      let remoteCancelled = !backendManager.isLive;
+      if (backendManager.isLive) {
+        try {
+          const response = await fetch(`${backendManager.targetUrl}/api/devices/cane-01/commands/cancel-sos`, {
+            method: 'POST',
+            cache: 'no-store'
+          });
+          remoteCancelled = response.ok;
+        } catch (error) {
+          console.error('Không gửi được lệnh hủy SOS:', error);
+        }
+      }
+      if (!remoteCancelled) {
+        btnDismissAlert.disabled = false;
+        btnDismissAlert.textContent = 'Xác Nhận & Tắt Còi';
+        addEventLog('ALERT_DISMISS_FAILED', 'Chưa gửi được lệnh tắt còi', 'Kiểm tra backend/MQTT rồi thử lại', 'warning');
+        return;
+      }
       state.safety.sos = false;
       state.safety.fall_alert = false;
       if (!backendManager.isLive) {
@@ -850,6 +928,8 @@ function setupEventListeners() {
       addEventLog('ALERT_DISMISSED', 'Đã tắt còi cảnh báo', 'Người giám sát đã bấm xác nhận trên dashboard', 'info');
       syncSlidersFromState();
       updateUI();
+      btnDismissAlert.disabled = false;
+      btnDismissAlert.textContent = 'Xác Nhận & Tắt Còi';
     });
   }
 
@@ -971,8 +1051,13 @@ function setupEventListeners() {
 // ============================================================================
 const backendManager = {
   isLive: false,
+  sseConnected: false,
   eventSource: null,
   pollTimer: null,
+  reconnectTimer: null,
+  pollInFlight: false,
+  reconnectDelay: 1000,
+  requestTimeoutMs: 5000,
   targetUrl: 'http://localhost:8081',
   deviceId: 'cane-01',
 
@@ -989,6 +1074,28 @@ const backendManager = {
     }
   },
 
+  async fetchJson(url) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+    try {
+      const response = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.json();
+    } finally {
+      clearTimeout(timeout);
+    }
+  },
+
+  scheduleReconnect() {
+    if (this.reconnectTimer || !this.targetUrl) return;
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 15000);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect(this.targetUrl);
+    }, delay);
+  },
+
   async connect(url) {
     this.disconnect();
     let baseUrl = (url || this.targetUrl).trim();
@@ -1001,39 +1108,43 @@ const backendManager = {
 
     try {
       // 1. Initial Health Check via REST /status
-      const statusRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/status`);
-      if (!statusRes.ok) {
-        throw new Error(`HTTP ${statusRes.status}`);
-      }
-      const statusJson = await statusRes.json();
+      const statusJson = await this.fetchJson(`${this.targetUrl}/api/devices/${this.deviceId}/status`);
       state.safety.is_online = Boolean(statusJson.online);
 
       // 2. Fetch Latest Telemetry via REST
       try {
-        const latestRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/telemetry/latest`);
-        if (latestRes.ok) {
-          const latestJson = await latestRes.json();
-          this.handleIncomingTelemetry(latestJson);
-        }
+        const latestJson = await this.fetchJson(`${this.targetUrl}/api/devices/${this.deviceId}/telemetry/latest`);
+        // The latest database row may be stale. Keep the online flag from
+        // /status instead of treating a cached row as a live packet.
+        this.handleIncomingTelemetry(latestJson, false);
       } catch (e) {
         console.warn('[Backend] Chưa có bản ghi telemetry trong DB:', e);
       }
 
       // 3. Fetch Recent Incidents via REST
       try {
-        const incRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/incidents?limit=20`);
-        if (incRes.ok) {
-          const incList = await incRes.json();
+        const incList = await this.fetchJson(`${this.targetUrl}/api/devices/${this.deviceId}/incidents?limit=20`);
+        {
           if (Array.isArray(incList) && incList.length > 0) {
-            // Apply latest incident state
+            // Apply latest incident state only if it occurred recently (within 15 minutes)
             const latestInc = incList[0];
-            if (latestInc.type === 'SOS') {
-              state.safety.sos = true;
-              state.safety.fall_alert = false;
-            } else if (latestInc.type === 'CANE_FALL_ALERT') {
-              state.safety.fall_alert = true;
-              state.safety.sos = false;
-            } else if (latestInc.type === 'CANCEL') {
+            const incAgeMs = latestInc.receivedAt ? (Date.now() - new Date(latestInc.receivedAt).getTime()) : 0;
+            const isFresh = incAgeMs < 15 * 60 * 1000;
+            // An offline device must not be shown as a currently active SOS
+            // based only on an old database incident. Keep the last telemetry
+            // values for diagnosis, but clear the live alarm state.
+            if (isFresh && Boolean(statusJson.online)) {
+              if (latestInc.type === 'SOS') {
+                state.safety.sos = true;
+                state.safety.fall_alert = false;
+              } else if (latestInc.type === 'CANE_FALL_ALERT') {
+                state.safety.fall_alert = true;
+                state.safety.sos = false;
+              } else if (latestInc.type === 'CANCEL') {
+                state.safety.sos = false;
+                state.safety.fall_alert = false;
+              }
+            } else {
               state.safety.sos = false;
               state.safety.fall_alert = false;
             }
@@ -1057,15 +1168,23 @@ const backendManager = {
       // 5. Connect SSE Stream (/api/devices/{id}/stream)
       this.initSseStream();
 
-      // 6. Polling fallback every 4 seconds to maintain telemetry freshness
-      this.pollTimer = setInterval(() => this.pollLatestData(), 4000);
+      // 6. REST polling is only a fallback while SSE is unavailable.
+      this.startPollingFallback();
 
       updateUI();
     } catch (err) {
       console.warn('[Backend] Không thể kết nối tới Backend:', err);
       this.isLive = false;
       this.updateBadge('Không thể kết nối Backend (Cổng 8081). Vui lòng chạy backend Spring Boot trước!', 'Mô Phỏng (Mock)', '#ef4444');
+      this.scheduleReconnect();
     }
+  },
+
+  startPollingFallback() {
+    if (this.pollTimer || this.sseConnected) return;
+    this.pollTimer = setInterval(() => {
+      if (!this.sseConnected) this.pollLatestData();
+    }, 8000);
   },
 
   initSseStream() {
@@ -1079,6 +1198,11 @@ const backendManager = {
       this.eventSource = new EventSource(sseUrl);
 
       this.eventSource.addEventListener('connected', (e) => {
+        this.sseConnected = true;
+        if (this.pollTimer) {
+          clearInterval(this.pollTimer);
+          this.pollTimer = null;
+        }
         console.log('[SSE] Connected to device stream:', e.data);
       });
 
@@ -1115,9 +1239,14 @@ const backendManager = {
       });
 
       this.eventSource.onerror = (err) => {
+        this.sseConnected = false;
+        this.startPollingFallback();
         console.warn('[SSE] Mất kết nối SSE stream, tự động kết nối lại...');
         if (this.isLive) {
+          state.safety.is_online = false;
           this.updateBadge('Đang kết nối lại SSE...', 'Tái kết nối...', '#eab308');
+          updateUI();
+          this.scheduleReconnect();
         }
       };
     } catch (e) {
@@ -1126,33 +1255,37 @@ const backendManager = {
   },
 
   async pollLatestData() {
-    if (!this.isLive) return;
+    if (!this.isLive || this.pollInFlight) return;
+    this.pollInFlight = true;
     try {
-      const statusRes = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/status`);
-      if (statusRes.ok) {
-        const s = await statusRes.json();
-        state.safety.is_online = Boolean(s.online);
-      }
-
-      const res = await fetch(`${this.targetUrl}/api/devices/${this.deviceId}/telemetry/latest`);
-      if (res.ok) {
-        const data = await res.json();
-        this.handleIncomingTelemetry(data);
-      }
+      const s = await this.fetchJson(`${this.targetUrl}/api/devices/${this.deviceId}/status`);
+      state.safety.is_online = Boolean(s.online);
+      const data = await this.fetchJson(`${this.targetUrl}/api/devices/${this.deviceId}/telemetry/latest`);
+      // Online/offline is decided by the dedicated freshness endpoint above.
+      this.handleIncomingTelemetry(data, false);
+      this.reconnectDelay = 1000;
     } catch (e) {
       if (this.isLive) {
         state.safety.is_online = false;
         this.updateBadge('Mất kết nối backend server', 'Mất mạng', '#ef4444');
         updateUI();
+        this.scheduleReconnect();
       }
+    } finally {
+      this.pollInFlight = false;
     }
   },
 
   disconnect() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.eventSource) {
       try { this.eventSource.close(); } catch (e) {}
       this.eventSource = null;
     }
+    this.sseConnected = false;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -1162,7 +1295,7 @@ const backendManager = {
     updateUI();
   },
 
-  handleIncomingTelemetry(payload) {
+  handleIncomingTelemetry(payload, markOnline = true) {
     if (!payload || typeof payload !== 'object') return;
     const t = state.telemetry;
 
@@ -1175,8 +1308,15 @@ const backendManager = {
     const rawDown = (payload.downDistanceCm !== undefined) ? payload.downDistanceCm : payload.distance_down_cm;
     t.distance_down_cm = (rawDown !== undefined && rawDown !== null) ? parseFloat(rawDown) : null;
 
+    const rawTilt = (payload.tiltAngle !== undefined) ? payload.tiltAngle
+      : (payload.tilt_angle !== undefined ? payload.tilt_angle : payload.pitch);
+    t.tilt_angle = (rawTilt !== undefined && rawTilt !== null) ? parseFloat(rawTilt) : null;
+
     const rawWater = (payload.waterDetected !== undefined) ? payload.waterDetected : payload.water_detected;
     t.water_detected = (rawWater !== undefined && rawWater !== null) ? Boolean(rawWater) : null;
+
+    const rawWaterAdc = (payload.waterAdc !== undefined) ? payload.waterAdc : payload.water_adc;
+    if (rawWaterAdc !== undefined && rawWaterAdc !== null) t.water_adc = parseInt(rawWaterAdc);
 
     const rawLight = (payload.lightLevel !== undefined) ? payload.lightLevel : payload.light_level;
     t.light_level = (rawLight !== undefined && rawLight !== null) ? parseInt(rawLight) : 0;
@@ -1186,6 +1326,21 @@ const backendManager = {
 
     const rawGps = (payload.gpsValid !== undefined) ? payload.gpsValid : payload.gps_valid;
     t.gps_valid = Boolean(rawGps);
+
+    const rawMotor = (payload.motorOn !== undefined) ? payload.motorOn : payload.motor_on;
+    t.motor_on = (rawMotor !== undefined && rawMotor !== null) ? Boolean(rawMotor) : false;
+
+    const wasFallWarning = t.fall_warning;
+    const rawFallWarning = (payload.fallWarning !== undefined) ? payload.fallWarning : payload.fall_warning;
+    t.fall_warning = (rawFallWarning !== undefined && rawFallWarning !== null) ? Boolean(rawFallWarning) : false;
+    if (t.fall_warning && !wasFallWarning) t.fall_warning_started_at = Date.now();
+    if (!t.fall_warning) t.fall_warning_started_at = null;
+    const rawSos = (payload.sosActive !== undefined) ? payload.sosActive : payload.sos_active;
+    if (rawSos !== undefined && rawSos !== null) state.safety.sos = Boolean(rawSos);
+    const rawRemaining = (payload.fallWarningRemainingMs !== undefined)
+      ? payload.fallWarningRemainingMs : payload.fall_warning_remaining_ms;
+    t.fall_warning_remaining_ms = (rawRemaining !== undefined && rawRemaining !== null)
+      ? Number(rawRemaining) : 0;
 
     const rawLat = payload.latitude;
     t.latitude = (rawLat !== undefined && rawLat !== null) ? parseFloat(rawLat) : null;
@@ -1197,7 +1352,7 @@ const backendManager = {
     t.battery_voltage = (rawVolt !== undefined && rawVolt !== null) ? parseFloat(rawVolt) : null;
 
     t.timestamp = payload.receivedAt || payload.timestamp || new Date().toISOString();
-    state.safety.is_online = true;
+    if (markOnline) state.safety.is_online = true;
 
     syncSlidersFromState();
     updateUI();
@@ -1216,7 +1371,7 @@ const backendManager = {
     } else if (type === 'CANE_FALL_ALERT') {
       state.safety.fall_alert = true;
       state.safety.sos = false;
-      addEventLog('CANE_FALL_ALERT', '⚠️ CẢNH BÁO: NGHI NGỜ GẬY BỊ NGÃ', `MPU6050 phát hiện gậy nghiêng ≥65° liên tục (Mã: ${eventId})`, 'warning', timeStr);
+      addEventLog('CANE_FALL_ALERT', '⚠️ CẢNH BÁO: NGHI NGỜ GẬY BỊ NGÃ', `MPU6050 phát hiện gậy nghiêng ≥${TILT_WARNING_DEG}° liên tục 10 giây (Mã: ${eventId})`, 'warning', timeStr);
     } else if (type === 'CANCEL') {
       state.safety.sos = false;
       state.safety.fall_alert = false;
@@ -1251,4 +1406,16 @@ window.addEventListener('DOMContentLoaded', () => {
       updateUI();
     }
   }, 2500);
+
+  // The fall countdown is a local UI animation, not a side effect of
+  // telemetry arrival.  Keep it moving even during a temporary network lag.
+  setInterval(() => {
+    if (state.safety.is_online && state.telemetry.fall_warning) updateUI();
+  }, 250);
+
+  // The header clock is local UI time, not the timestamp of the last MQTT packet.
+  setInterval(() => {
+    const lastSync = document.getElementById('last-sync-time');
+    if (lastSync) lastSync.textContent = new Date().toLocaleTimeString('vi-VN');
+  }, 1000);
 });

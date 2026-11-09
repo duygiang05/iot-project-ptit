@@ -12,6 +12,7 @@ import org.springframework.integration.dsl.IntegrationFlow;
 import org.springframework.integration.mqtt.core.DefaultMqttPahoClientFactory;
 import org.springframework.integration.mqtt.core.MqttPahoClientFactory;
 import org.springframework.integration.mqtt.inbound.MqttPahoMessageDrivenChannelAdapter;
+import org.springframework.integration.mqtt.outbound.MqttPahoMessageHandler;
 import org.springframework.integration.mqtt.support.DefaultPahoMessageConverter;
 import org.springframework.integration.mqtt.support.MqttHeaders;
 import org.springframework.messaging.MessageChannel;
@@ -49,6 +50,17 @@ public class MqttConfig {
 
         factory.setConnectionOptions(mqttOptions);
         return factory;
+    }
+
+    @Bean
+    public MqttPahoMessageHandler mqttOutbound(
+            @Value("${smartcane.mqtt.client-id}") String clientId,
+            MqttPahoClientFactory mqttClientFactory) {
+        MqttPahoMessageHandler handler = new MqttPahoMessageHandler(
+                clientId + "-commands", mqttClientFactory);
+        handler.setAsync(true);
+        handler.setDefaultQos(1);
+        return handler;
     }
 
     @Bean

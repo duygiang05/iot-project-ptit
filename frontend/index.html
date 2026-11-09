@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Hệ thống giám sát và cảnh báo thông minh cho người khiếm thị Smart Cane IoT - Học viện Công nghệ Bưu chính Viễn thông (PTIT).">
-  <meta name="author" content="Đạt (PTIT 2026)">
+  <meta name="author" content="Smart Cane IoT PTIT">
   <title>Smart Cane IoT — PTIT | Trung Tâm Giám Sát & Điều Khiển</title>
 
   <!-- Google Fonts: Plus Jakarta Sans & Fira Code -->
@@ -135,11 +135,11 @@
         </div>
       </div>
 
-      <!-- Card: Cảm biến Nước (Water Sensor - Đạt) -->
+      <!-- Card: Cảm biến Nước (Water Sensor) -->
       <div class="glass-panel telemetry-card card-water">
         <div class="card-header">
           <span class="card-title">💧 Cảm Biến Nước</span>
-          <span class="card-owner-tag tag-dat">Đạt (GPIO 35)</span>
+          <span class="card-owner-tag">GPIO 35</span>
         </div>
         <div class="card-body">
           <div class="value-display">
@@ -155,11 +155,11 @@
         </div>
       </div>
 
-      <!-- Card: Cảm biến Ánh Sáng & Đèn LED (LDR & LED - Đạt) -->
+      <!-- Card: Cảm biến Ánh Sáng & Đèn LED (LDR & LED) -->
       <div class="glass-panel telemetry-card card-light">
         <div class="card-header">
           <span class="card-title">💡 Môi Trường & Đèn</span>
-          <span class="card-owner-tag tag-dat">Đạt (GPIO 34 & 32)</span>
+          <span class="card-owner-tag">GPIO 34 & 32</span>
         </div>
         <div class="card-body">
           <div class="value-display">
@@ -176,44 +176,26 @@
         </div>
       </div>
 
-      <!-- Card: An Toàn & SOS (MPU6050 & Nút bấm - Duy) -->
+      <!-- Card: An Toàn & SOS (MPU6050 & Nút bấm) -->
       <div class="glass-panel telemetry-card card-safety">
         <div class="card-header">
           <span class="card-title">🧭 Trạng Thái Gậy & SOS</span>
-          <span class="card-owner-tag">Duy (MPU6050)</span>
+          <span class="card-owner-tag">MPU6050 & Button</span>
         </div>
         <div class="card-body">
           <div class="value-display">
-            <span id="val-safety" class="metric-number">ỔN ĐỊNH</span>
+            <span id="val-tilt" class="metric-number">--</span>
+            <span class="metric-unit">°</span>
+            <span id="val-safety" class="metric-unit" style="margin-left: 8px;">ỔN ĐỊNH</span>
           </div>
           <div class="progress-container">
-            <div class="progress-bar progress-safe" style="width: 100%;"></div>
+            <div id="bar-tilt" class="progress-bar progress-safe" style="width: 0%;"></div>
           </div>
         </div>
-        <div class="card-footer">
+          <div class="card-footer">
+          <span id="badge-motor" class="state-badge safe">RUNG: TẮT</span>
           <span id="badge-safety" class="state-badge safe">BÌNH THƯỜNG</span>
-          <span id="note-safety" style="font-size: 0.74rem;">Không ngã / Không SOS</span>
-        </div>
-      </div>
-
-      <!-- Card: Nguồn & Pin 18650 -->
-      <div class="glass-panel telemetry-card card-battery">
-        <div class="card-header">
-          <span class="card-title">🔋 Nguồn & Pin 18650</span>
-          <span class="card-owner-tag">Tùng (TP4056/Boost)</span>
-        </div>
-        <div class="card-body">
-          <div class="value-display">
-            <span id="val-battery" class="metric-number">94%</span>
-            <span id="val-battery-volt" class="metric-unit">4.12 V</span>
-          </div>
-          <div class="progress-container">
-            <div id="bar-battery" class="progress-bar progress-safe" style="width: 94%;"></div>
-          </div>
-        </div>
-        <div class="card-footer">
-          <span class="state-badge safe">HOẠT ĐỘNG TỐT</span>
-          <span style="font-size: 0.74rem;">Ước lượng qua ADC1</span>
+          <span id="note-safety" style="font-size: 0.74rem;">Góc nghiêng an toàn</span>
         </div>
       </div>
 
@@ -227,6 +209,7 @@
         <div class="map-toolbar">
           <div class="map-title">
             <span>🗺️ Bản Đồ Vị Trí & Hàng Rào An Toàn (Geofence)</span>
+            <span id="badge-gps" class="state-badge">GPS: CHƯA CÓ FIX</span>
             <span id="badge-geofence" class="state-badge safe">✓ TRONG VÙNG AN TOÀN</span>
           </div>
           <div class="map-controls-group">
@@ -253,15 +236,15 @@
           <h3>⚡ Sơ Đồ Chân Phần Cứng (ESP32)</h3>
           <div class="spec-list">
             <div class="spec-item">
-              <span class="spec-label">💧 Cảm biến nước (Đạt)</span>
+              <span class="spec-label">💧 Cảm biến nước</span>
               <span class="spec-val" style="color: var(--accent-cyan);">GPIO 35 (ADC1)</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">💡 Cảm biến LDR (Đạt)</span>
+              <span class="spec-label">💡 Cảm biến LDR (Quang trở)</span>
               <span class="spec-val" style="color: var(--accent-amber);">GPIO 34 (ADC1)</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">🔦 LED ban đêm (Đạt)</span>
+              <span class="spec-label">🔦 LED ban đêm</span>
               <span class="spec-val" style="color: #fff;">GPIO 32 (220Ω)</span>
             </div>
             <div class="spec-item">
@@ -273,19 +256,19 @@
               <span class="spec-val">GPIO 18 / 19</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">📳 Mô tơ rung (Tùng)</span>
+              <span class="spec-label">📳 Mô tơ rung phản hồi</span>
               <span class="spec-val">GPIO 27 (Driver)</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">🆘 Nút SOS (Duy)</span>
+              <span class="spec-label">🆘 Nút nhấn khẩn cấp SOS</span>
               <span class="spec-val">GPIO 13 (Pull-up)</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">🔔 Còi Buzzer (Duy)</span>
+              <span class="spec-label">🔔 Còi Buzzer</span>
               <span class="spec-val">GPIO 14 (Driver)</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">🧭 MPU6050 SDA/SCL (Duy)</span>
+              <span class="spec-label">🧭 MPU6050 SDA/SCL</span>
               <span class="spec-val">GPIO 21 / 22</span>
             </div>
           </div>
@@ -308,8 +291,8 @@
               <span class="spec-val">Port 1883 / QoS 0-1</span>
             </div>
             <div class="spec-item">
-              <span class="spec-label">Backend Phụ Trách</span>
-              <span class="spec-val">Giang (Spring Boot)</span>
+              <span class="spec-label">Backend Service</span>
+              <span class="spec-val">Spring Boot (REST & SSE)</span>
             </div>
           </div>
         </div>
@@ -340,13 +323,13 @@
         <div id="event-list-container" class="event-list" role="log"></div>
       </div>
 
-      <!-- Scenario Simulator Panel (Phục vụ kiểm thử & demo Đ02) -->
+      <!-- Scenario Simulator Panel (Phục vụ kiểm thử & demo) -->
       <div class="glass-panel sim-card">
         <div class="sim-header">
           <div style="font-size: 0.95rem; font-weight: 700; display: flex; align-items: center; gap: 8px;">
             <span>🎮 Bộ Giả Lập Kịch Bản (Scenario Simulator)</span>
           </div>
-          <span class="card-owner-tag tag-dat">Đạt Demo Mode</span>
+          <span class="card-owner-tag">Demo Mode</span>
         </div>
 
         <!-- 8 Kịch bản có sẵn theo tài liệu đồ án -->
@@ -434,31 +417,32 @@
   </main>
 
   <!-- ========================================================================
-       MODAL: Tài liệu & Hướng dẫn kiểm thử Đạt
+       MODAL: Tài liệu & Hướng dẫn kỹ thuật
        ======================================================================== -->
   <div id="modal-overlay" class="modal-overlay">
     <div class="modal-card">
       <div class="modal-header">
         <h2 style="font-size: 1.15rem; font-weight: 800; color: #fff;">
-          📘 Tài Liệu Kỹ Thuật & Nghiệm Thu — Module Đạt
+          📘 Tài Liệu Kỹ Thuật Hệ Thống Gậy Thông Minh
         </h2>
         <button id="btn-close-modal" class="btn-close-modal">&times;</button>
       </div>
       <div class="modal-body">
         <p>
-          <strong>Họ và tên thành viên:</strong> Đạt (PTIT)<br>
-          <strong>Phạm vi phụ trách:</strong> Giao diện Web Dashboard (Đ01, Đ02, Đ03, Đ05), Cảm biến Nước (Water Sensor), Cảm biến Quang trở (LDR Module), Đèn LED ban đêm (Đ04).
+          <strong>Hệ thống:</strong> Smart Cane IoT PTIT<br>
+          <strong>Kiến trúc:</strong> ESP32 &rarr; MQTT Mosquitto &rarr; Spring Boot &rarr; PostgreSQL &rarr; Web Dashboard (SSE & REST).
         </p>
         <p>
-          <strong>1. Tiêu chí nghiệm thu Tuần 1 (Đ01 - Đ02 - Đ04):</strong>
-          <br>• Web Dashboard chạy độc lập với Leaflet Map, Geofence cảnh báo, 8 kịch bản kiểm thử trực quan.
-          <br>• Mô phỏng Wokwi hoàn chỉnh tại thư mục <code>simulation/dat/</code> (file <code>diagram.json</code> và <code>sketch.ino</code>).
-          <br>• Đóng gói mã nguồn C++ module hóa theo đúng hợp đồng <code>docs/MODULE_INTERFACE.md</code> tại <code>firmware/include/EnvironmentModule.h</code> và <code>firmware/src/EnvironmentModule.cpp</code>.
+          <strong>1. Quy ước hoạt động cảm biến & Báo động:</strong>
+          <br>• Cảm biến khoảng cách trước: Vật cản &lt; 50cm &rarr; Còi kêu ngắt quãng 1s ON / 1s OFF.
+          <br>• Cảm biến khoảng cách dưới: Khoảng cách &gt; 25cm (nghi ngờ hố sâu / bậc thang) &rarr; Còi kêu ngắt quãng 1s ON / 1s OFF.
+          <br>• Cảm biến góc nghiêng (MPU6050): Nghiêng &gt; 70° liên tục 10 giây &rarr; Phát cảnh báo ngã CANE_FALL_ALERT.
+          <br>• Nút bấm SOS: Giữ &ge; 3 giây &rarr; Phát sự cố khẩn cấp SOS và còi hú liên tục. Nhấn nhả 1 lần &rarr; Gửi sự kiện CANCEL để hủy báo động.
         </p>
         <p>
-          <strong>2. Quy ước kỹ thuật ADC & Trễ Hysteresis:</strong>
-          <br>• Cảm biến nước (GPIO 35): Khi ADC &ge; 1500 &rarr; Kích hoạt cảnh báo nước ngập.
-          <br>• Cảm biến ánh sáng (GPIO 34): ADC &lt; 1600 (Trời tối) &rarr; Tự động bật LED (GPIO 32). ADC &gt; 2100 (Trời sáng) &rarr; Tắt LED. Vùng 1600 - 2100 giữ nguyên trạng thái giúp chống chớp nháy.
+          <strong>2. Cảm biến Môi Trường & Đèn:</strong>
+          <br>• Cảm biến nước (GPIO 35): ADC trung bình &ge; 250 &rarr; Kích hoạt cảnh báo nước ngập.
+          <br>• Cảm biến ánh sáng (GPIO 34): LDR DO / ADC chuyển đổi tự động bật tắt đèn LED trợ sáng ban đêm (GPIO 32).
         </p>
 
         <hr style="border: 0; border-top: 1px solid rgba(255,255,255,0.1); margin: 16px 0;">
@@ -486,6 +470,6 @@
   <!-- Leaflet JavaScript CDN -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <!-- Application Logic -->
-  <script src="./app.js"></script>
+  <script src="./app.js?v=20261109-v6-live-clock"></script>
 </body>
 </html>

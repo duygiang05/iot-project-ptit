@@ -25,8 +25,8 @@
 const float FRONT_LIMIT = 50.0f;
 const float DOWN_LIMIT = 25.0f;
 
-const float FALL_ANGLE = 65.0f;
-const unsigned long FALL_TIME = 2000;
+const float FALL_ANGLE = 85.0f; // near 90 degrees, with a small noise margin
+const unsigned long FALL_TIME = 10000;
 const unsigned long SOS_HOLD_TIME = 5000;
 
 const unsigned long SENSOR_INTERVAL = 200;
@@ -89,6 +89,22 @@ float readDistance(int trig, int echo) {
   return cm;
 }
 
+bool initMpu() {
+  // AD0 low is 0x68; AD0 high is 0x69. Support both common modules.
+  if (mpu.begin(0x68, &Wire)) {
+    Serial.println("[MPU] ONLINE at I2C address 0x68");
+    return true;
+  }
+  if (mpu.begin(0x69, &Wire)) {
+    Serial.println("[MPU] ONLINE at I2C address 0x69");
+    return true;
+  }
+  Serial.println("[MPU] ERROR: no MPU6050 at 0x68 or 0x69");
+  Serial.println("[MPU] Check VCC=3V3, GND, SDA=GPIO21, SCL=GPIO22 and AD0");
+  return false;
+}
+
+
 // ============ SOS BUTTON ============
 void updateButton(unsigned long now) {
   bool raw = digitalRead(SOS_PIN);
@@ -111,7 +127,7 @@ void updateButton(unsigned long now) {
     } else {
       // Tha nut
       if (!longPressHandled) {
-        if (fallAlarm || rescueAlarm) {
+        if (fallAlarm || rescueAlarm || (fallStart != 0 && !fallAlarm && !rescueAlarm)) {
           fallAlarm = false;
           rescueAlarm = false;
           fallAcknowledged = true;
@@ -210,10 +226,10 @@ void setup() {
 
   Wire.begin(MPU_SDA, MPU_SCL);
 
-  mpuOK = mpu.begin();
+  mpuOK = initMpu();
 
   Serial.println("===== SMART CANE V2 =====");
-  Serial.println(mpuOK ? "MPU OK" : "MPU ERROR");
+    Serial.println(mpuOK ? "MPU OK" : "MPU ERROR - TILT WILL STAY 0");
 }
 
 // ============ LOOP ============
@@ -259,9 +275,12 @@ void loop() {
     // Bao nga / cuu ho: keu lien tuc
     buzzerOn = true;
 
+  } else if (fallStart != 0 && !fallAlarm && !rescueAlarm) {
+    // Cảnh báo nghiêng: 100ms kêu, 100ms nghỉ trong 10 giây.
+    buzzerOn = (millis() % 200) < 100;
   } else if (frontDanger || downDanger) {
-    // 1 giay keu, 1 giay nghi
-    buzzerOn = (millis() % 2000) < 1000;
+    // Vật cản: 100ms kêu, 100ms nghỉ.
+    buzzerOn = (millis() % 200) < 100;
   }
 
   digitalWrite(
@@ -289,7 +308,8 @@ void loop() {
     Serial.println(downDanger ? "YES" : "NO");
 
     Serial.print("TILT: ");
-    Serial.println(tilt);
+    Serial.print(tilt, 1);
+    Serial.println(" deg");
 
     Serial.print("WATER ADC: ");
     Serial.println(waterADC);

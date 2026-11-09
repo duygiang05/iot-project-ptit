@@ -360,7 +360,6 @@ body {
 .telemetry-card.card-water::before { background: var(--accent-cyan); }
 .telemetry-card.card-light::before { background: var(--accent-amber); }
 .telemetry-card.card-safety::before { background: var(--accent-rose); }
-.telemetry-card.card-battery::before { background: var(--accent-emerald); }
 
 .card-header {
   display: flex;

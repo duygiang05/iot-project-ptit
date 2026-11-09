@@ -4,6 +4,7 @@
 struct TelemetryData {
   float distanceCm = -1.0f;     // -1 indicates invalid measurement or timeout
   float downDistanceCm = -1.0f; // -1 indicates invalid measurement or timeout
+  float tiltAngle = 0.0f;        // MPU6050 tilt relative to upright axis
   bool gpsValid = false;
   bool waterDetected = false;
   bool hasWaterDetected = false; // whether water detection is calibrated

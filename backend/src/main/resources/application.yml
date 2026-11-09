@@ -1,10 +1,16 @@
 server:
   port: ${SERVER_PORT:8081}
+logging:
+  level:
+    root: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: WARN
+    org.springframework.integration: INFO
 spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/smartcane}
-    username: ${DB_USER:smartcane}
-    password: ${DB_PASSWORD:}
+    username: ${DB_USER:${POSTGRES_USER:smartcane}}
+    password: ${DB_PASSWORD:${POSTGRES_PASSWORD:}}
   jpa:
     hibernate:
       ddl-auto: update # DEV ONLY; migrate with Flyway before deployment

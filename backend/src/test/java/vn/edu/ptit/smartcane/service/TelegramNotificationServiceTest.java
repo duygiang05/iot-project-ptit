@@ -35,7 +35,7 @@ class TelegramNotificationServiceTest {
         IncidentRecord missing = new IncidentRecord("evt-2", "cane-01", "SOS", Instant.parse("2026-10-30T10:00:00Z"));
         missing.gpsValid = false;
         String missingMessage = TelegramNotificationService.formatMessage(missing);
-        assertTrue(missingMessage.contains("GPS: unavailable"));
+        assertTrue(missingMessage.contains("Vị trí: Chưa có tín hiệu GPS"));
         assertFalse(missingMessage.contains("maps.google.com"));
     }
 

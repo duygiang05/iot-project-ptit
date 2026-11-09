@@ -44,6 +44,11 @@ public class MessageService {
    if(!v.canConvertToInt()||v.asInt()<0||v.asInt()>4095)throw new IllegalArgumentException("Invalid "+k);
    return v.asInt();
  }
+ static Long optionalLong(JsonNode n,String k){
+   JsonNode v=n.get(k);if(v==null||v.isNull())return null;
+   if(!v.canConvertToLong()||v.asLong()<0||v.asLong()>60000)throw new IllegalArgumentException("Invalid "+k);
+   return v.asLong();
+ }
  private JsonNode parse(String payload){try{JsonNode n=json.readTree(payload);if(!n.isObject())throw new IllegalArgumentException("Expected JSON object");return n;}catch(JsonProcessingException ex){throw new IllegalArgumentException("Malformed JSON",ex);}}
  private String validateTopic(JsonNode n,String topic,String suffix){
    String id=stringRequired(n,"device_id");
@@ -59,9 +64,12 @@ public class MessageService {
    t.deviceTimestamp=optionalTimestamp(n);
    t.distanceCm=optionalDouble(n,"distance_cm",0.0,1000.0);
    t.downDistanceCm=optionalDouble(n,"distance_down_cm",0.0,1000.0);
+   t.tiltAngle=optionalDouble(n,"tilt_angle",0.0,180.0);
    t.latitude=optionalDouble(n,"latitude",-90.0,90.0);t.longitude=optionalDouble(n,"longitude",-180.0,180.0);
    t.gpsValid=optionalBool(n,"gps_valid");t.waterDetected=optionalBool(n,"water_detected");
-   t.ledOn=optionalBool(n,"led_on");t.lightLevel=optionalInt(n,"light_level");
+   t.waterAdc=optionalInt(n,"water_adc");
+   t.ledOn=optionalBool(n,"led_on");t.motorOn=optionalBool(n,"motor_on");t.fallWarning=optionalBool(n,"fall_warning");t.sosActive=optionalBool(n,"sos_active");
+   t.fallWarningRemainingMs=optionalLong(n,"fall_warning_remaining_ms");t.lightLevel=optionalInt(n,"light_level");
    t.batteryVoltage=optionalDouble(n,"battery_voltage",0.0,5.0);
    if(Boolean.TRUE.equals(t.gpsValid)&&(t.latitude==null||t.longitude==null))throw new IllegalArgumentException("gps_valid=true requires coordinates");
    telemetry.save(t);
