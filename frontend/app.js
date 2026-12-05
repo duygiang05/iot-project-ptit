@@ -45,7 +45,8 @@ const state = {
     center: [DEFAULT_COORDS.lat, DEFAULT_COORDS.lng],
     radius: 350,
     enabled: true,
-    is_outside: false
+    is_outside: false,
+    pickMode: false
   },
   config: {
     sound_enabled: true,
@@ -60,6 +61,48 @@ const state = {
   ],
   events: []
 };
+
+const GEOFENCE_STORAGE_KEY = 'smartcane-geofence-v1';
+
+function loadGeofenceSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GEOFENCE_STORAGE_KEY) || 'null');
+    if (!saved || !Array.isArray(saved.center) || saved.center.length !== 2) return;
+    const lat = Number(saved.center[0]);
+    const lng = Number(saved.center[1]);
+    const radius = Number(saved.radius);
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) return;
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) return;
+    if (!Number.isFinite(radius) || radius < 20 || radius > 50000) return;
+    state.geofence.center = [lat, lng];
+    state.geofence.radius = Math.round(radius);
+    state.geofence.enabled = saved.enabled !== false;
+    state.config.geofence_visible = state.geofence.enabled;
+  } catch (error) {
+    console.warn('Không đọc được cấu hình hàng rào đã lưu:', error);
+  }
+}
+
+function saveGeofenceSettings() {
+  localStorage.setItem(GEOFENCE_STORAGE_KEY, JSON.stringify({
+    center: state.geofence.center,
+    radius: state.geofence.radius,
+    enabled: state.geofence.enabled
+  }));
+}
+
+function setGeofenceCenter(lat, lng) {
+  const nextLat = Number(lat);
+  const nextLng = Number(lng);
+  if (!Number.isFinite(nextLat) || !Number.isFinite(nextLng)) return false;
+  state.geofence.center = [nextLat, nextLng];
+  if (geofenceCircle) geofenceCircle.setLatLng(state.geofence.center);
+  saveGeofenceSettings();
+  updateUI();
+  return true;
+}
+
+loadGeofenceSettings();
 
 // Map & Audio handles
 let map = null;
@@ -86,7 +129,7 @@ function initMap() {
   map = L.map('map-container', {
     zoomControl: true,
     attributionControl: true
-  }).setView([DEFAULT_COORDS.lat, DEFAULT_COORDS.lng], 16);
+  }).setView(state.geofence.center, 16);
 
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -143,6 +186,19 @@ function initMap() {
     opacity: 0.7,
     dashArray: '4, 6'
   }).addTo(map);
+
+  map.on('click', (event) => {
+    if (!state.geofence.pickMode) return;
+    if (setGeofenceCenter(event.latlng.lat, event.latlng.lng)) {
+      state.geofence.pickMode = false;
+      const pickButton = document.getElementById('btn-pick-geofence-center');
+      if (pickButton) {
+        pickButton.classList.remove('geofence-pick-mode');
+        pickButton.textContent = 'Chọn tâm trên bản đồ';
+      }
+      map.closePopup();
+    }
+  });
 
   updateMarkerPopup();
 }
@@ -495,7 +551,8 @@ function updateUI() {
   const badgeSafety = document.getElementById('badge-safety');
   const noteSafety = document.getElementById('note-safety');
 
-  const tiltAngle = Number.isFinite(Number(t.tilt_angle)) ? Number(t.tilt_angle) : null;
+  const tiltAngle = t.tilt_angle !== null && t.tilt_angle !== undefined && Number.isFinite(Number(t.tilt_angle))
+    ? Number(t.tilt_angle) : null;
   if (valTilt) valTilt.textContent = tiltAngle === null ? '--' : tiltAngle.toFixed(1);
   if (barTilt) {
     barTilt.style.width = tiltAngle === null ? '0%' : `${Math.min(100, Math.max(0, tiltAngle / 90 * 100))}%`;
@@ -581,32 +638,43 @@ function updateUI() {
       caneMarker.setLatLng(newLatLng);
       updateMarkerPopup();
 
-      if (state.config.geofence_visible && geofenceCircle && !map.hasLayer(geofenceCircle)) {
+      const geofenceEnabled = state.geofence.enabled;
+      if (geofenceEnabled && state.config.geofence_visible && geofenceCircle && !map.hasLayer(geofenceCircle)) {
         geofenceCircle.addTo(map);
+      }
+      if ((!geofenceEnabled || !state.config.geofence_visible) && geofenceCircle && map.hasLayer(geofenceCircle)) {
+        map.removeLayer(geofenceCircle);
       }
       if (state.config.path_visible && pathPolyline && !map.hasLayer(pathPolyline)) {
         pathPolyline.addTo(map);
       }
 
-      const distFromCenter = calculateDistanceMeters(
-        state.geofence.center[0],
-        state.geofence.center[1],
-        lat,
-        lng
-      );
-
-      if (distFromCenter > state.geofence.radius) {
-        state.geofence.is_outside = true;
-        if (geofenceCircle) geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444' });
-        badgeGeofence.className = 'state-badge danger';
-        badgeGeofence.textContent = '⚠️ NGOÀI VÙNG';
-        geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m (Vượt ngưỡng ${state.geofence.radius}m)`;
-      } else {
+      if (!geofenceEnabled) {
         state.geofence.is_outside = false;
-        if (geofenceCircle) geofenceCircle.setStyle({ color: '#10b981', fillColor: '#10b981' });
-        badgeGeofence.className = 'state-badge safe';
-        badgeGeofence.textContent = '✓ TRONG VÙNG AN TOÀN';
-        geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m / ${state.geofence.radius}m`;
+        badgeGeofence.className = 'state-badge';
+        badgeGeofence.textContent = 'HÀNG RÀO TẮT';
+        geofenceDistText.textContent = 'Hàng rào đang tắt';
+      } else {
+        const distFromCenter = calculateDistanceMeters(
+          state.geofence.center[0],
+          state.geofence.center[1],
+          lat,
+          lng
+        );
+
+        if (distFromCenter > state.geofence.radius) {
+          state.geofence.is_outside = true;
+          if (geofenceCircle) geofenceCircle.setStyle({ color: '#ef4444', fillColor: '#ef4444' });
+          badgeGeofence.className = 'state-badge danger';
+          badgeGeofence.textContent = '⚠️ NGOÀI VÙNG';
+          geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m (Vượt ngưỡng ${state.geofence.radius}m)`;
+        } else {
+          state.geofence.is_outside = false;
+          if (geofenceCircle) geofenceCircle.setStyle({ color: '#10b981', fillColor: '#10b981' });
+          badgeGeofence.className = 'state-badge safe';
+          badgeGeofence.textContent = '✓ TRONG VÙNG AN TOÀN';
+          geofenceDistText.textContent = `Cách tâm: ${Math.round(distFromCenter)}m / ${state.geofence.radius}m`;
+        }
       }
     }
   }
@@ -946,10 +1014,15 @@ function setupEventListeners() {
 
   const btnToggleGeofence = document.getElementById('btn-toggle-geofence');
   if (btnToggleGeofence) {
+    btnToggleGeofence.textContent = state.geofence.enabled ? '⭕ Hàng Rào: BẬT' : '⭕ Hàng Rào: TẮT';
+    btnToggleGeofence.classList.toggle('active', state.geofence.enabled);
     btnToggleGeofence.addEventListener('click', () => {
-      state.config.geofence_visible = !state.config.geofence_visible;
+      state.geofence.enabled = !state.geofence.enabled;
+      state.config.geofence_visible = state.geofence.enabled;
+      saveGeofenceSettings();
+      btnToggleGeofence.textContent = state.geofence.enabled ? '⭕ Hàng Rào: BẬT' : '⭕ Hàng Rào: TẮT';
       if (geofenceCircle && map) {
-        if (state.config.geofence_visible) {
+        if (state.geofence.enabled) {
           map.addLayer(geofenceCircle);
           btnToggleGeofence.classList.add('active');
         } else {
@@ -957,6 +1030,47 @@ function setupEventListeners() {
           btnToggleGeofence.classList.remove('active');
         }
       }
+      updateUI();
+    });
+  }
+
+  const radiusInput = document.getElementById('input-geofence-radius');
+  if (radiusInput) {
+    radiusInput.value = String(state.geofence.radius);
+    radiusInput.addEventListener('change', () => {
+      const radius = Math.round(Number(radiusInput.value));
+      if (!Number.isFinite(radius) || radius < 20 || radius > 50000) {
+        radiusInput.value = String(state.geofence.radius);
+        return;
+      }
+      state.geofence.radius = radius;
+      if (geofenceCircle) geofenceCircle.setRadius(radius);
+      saveGeofenceSettings();
+      updateUI();
+    });
+  }
+
+  const btnSetGeofenceCurrent = document.getElementById('btn-set-geofence-current');
+  if (btnSetGeofenceCurrent) {
+    btnSetGeofenceCurrent.addEventListener('click', () => {
+      const { latitude, longitude, gps_valid } = state.telemetry;
+      if (!gps_valid || latitude === null || longitude === null) {
+        alert('Chưa có GPS FIX hợp lệ để đặt tâm hàng rào.');
+        return;
+      }
+      setGeofenceCenter(latitude, longitude);
+      if (map) map.setView(state.geofence.center, Math.max(map.getZoom(), 16));
+    });
+  }
+
+  const btnPickGeofenceCenter = document.getElementById('btn-pick-geofence-center');
+  if (btnPickGeofenceCenter) {
+    btnPickGeofenceCenter.addEventListener('click', () => {
+      state.geofence.pickMode = !state.geofence.pickMode;
+      btnPickGeofenceCenter.classList.toggle('geofence-pick-mode', state.geofence.pickMode);
+      btnPickGeofenceCenter.textContent = state.geofence.pickMode
+        ? 'Đang chọn... (bấm lên bản đồ)'
+        : 'Chọn tâm trên bản đồ';
     });
   }
 

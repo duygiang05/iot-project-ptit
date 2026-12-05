@@ -220,6 +220,16 @@
         </div>
 
         <!-- Khung chứa Leaflet Map -->
+        <div class="geofence-controls" aria-label="Cấu hình hàng rào an toàn">
+          <button id="btn-set-geofence-current" class="btn-map-action" type="button">Đặt tâm theo GPS</button>
+          <button id="btn-pick-geofence-center" class="btn-map-action" type="button">Chọn tâm trên bản đồ</button>
+          <label class="geofence-radius-control" for="input-geofence-radius">
+            Bán kính
+            <input id="input-geofence-radius" type="number" min="20" max="50000" step="10" value="350" aria-label="Bán kính hàng rào tính bằng mét">
+            <span>m</span>
+          </label>
+        </div>
+
         <div id="map-container" role="region" aria-label="Bản đồ theo dõi gậy thông minh Leaflet"></div>
 
         <div class="map-footer-info">
@@ -470,6 +480,6 @@
   <!-- Leaflet JavaScript CDN -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <!-- Application Logic -->
-  <script src="./app.js?v=20261109-v6-live-clock"></script>
+  <script src="./app.js?v=20261109-v7-geofence"></script>
 </body>
 </html>

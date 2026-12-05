@@ -132,10 +132,11 @@ public class TelegramNotificationService {
                 + "-Body $body -ContentType 'application/x-www-form-urlencoded'; "
                 + "$r | ConvertTo-Json -Compress";
         try {
-            Process process = new ProcessBuilder(
+            ProcessBuilder builder = new ProcessBuilder(
                     "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-                    .redirectErrorStream(true)
-                    .start();
+                    .redirectErrorStream(true);
+            builder.environment().put("TELEGRAM_BOT_TOKEN", botToken);
+            Process process = builder.start();
             try (OutputStreamWriter writer = new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8)) {
                 writer.write(body);
             }

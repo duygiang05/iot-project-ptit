@@ -51,6 +51,33 @@ class MessageServiceTest {
     assertEquals("telemetry", eventCapture.getValue().type());
   }
 
+  @Test void firmwareTelemetryRetainsTiltAndSafetyFields() {
+    service.process("smartcane/cane-01/telemetry", """
+        {"device_id":"cane-01","tilt_angle":72.5,"water_adc":1740,
+         "motor_on":true,"fall_warning":true,"fall_warning_remaining_ms":9500,
+         "sos_active":false}
+        """);
+    var capture = ArgumentCaptor.forClass(TelemetryRecord.class);
+    verify(telemetry).save(capture.capture());
+    var record = capture.getValue();
+    assertEquals(72.5, record.tiltAngle);
+    assertEquals(1740, record.waterAdc);
+    assertTrue(record.motorOn);
+    assertTrue(record.fallWarning);
+    assertEquals(9500L, record.fallWarningRemainingMs);
+    assertFalse(record.sosActive);
+  }
+
+  @Test void pitchOnlyTelemetryStillDisplaysTilt() {
+    service.process("smartcane/cane-01/telemetry", """
+        {"device_id":"cane-01","pitch":-35.0}
+        """);
+    var capture = ArgumentCaptor.forClass(TelemetryRecord.class);
+    verify(telemetry).save(capture.capture());
+    assertEquals(-35.0, capture.getValue().pitch);
+    assertEquals(35.0, capture.getValue().tiltAngle);
+  }
+
   @Test void telemetryWithNullDistanceAndNullWaterIsPersisted() {
     service.process("smartcane/cane-01/telemetry", """
         {"device_id":"cane-01","distance_cm":null,"latitude":null,"longitude":null,

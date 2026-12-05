@@ -64,11 +64,14 @@ public class MessageService {
    t.deviceTimestamp=optionalTimestamp(n);
    t.distanceCm=optionalDouble(n,"distance_cm",0.0,1000.0);
    t.downDistanceCm=optionalDouble(n,"distance_down_cm",0.0,1000.0);
+   t.pitch=optionalDouble(n,"pitch",-180.0,180.0);
    t.tiltAngle=optionalDouble(n,"tilt_angle",0.0,180.0);
+   if(t.tiltAngle==null && t.pitch!=null) t.tiltAngle=Math.abs(t.pitch);
    t.latitude=optionalDouble(n,"latitude",-90.0,90.0);t.longitude=optionalDouble(n,"longitude",-180.0,180.0);
    t.gpsValid=optionalBool(n,"gps_valid");t.waterDetected=optionalBool(n,"water_detected");
    t.waterAdc=optionalInt(n,"water_adc");
-   t.ledOn=optionalBool(n,"led_on");t.motorOn=optionalBool(n,"motor_on");t.fallWarning=optionalBool(n,"fall_warning");t.sosActive=optionalBool(n,"sos_active");
+   t.ledOn=optionalBool(n,"led_on");t.motorOn=optionalBool(n,"motor_on");
+   t.fallWarning=optionalBool(n,"fall_warning");t.sosActive=optionalBool(n,"sos_active");
    t.fallWarningRemainingMs=optionalLong(n,"fall_warning_remaining_ms");t.lightLevel=optionalInt(n,"light_level");
    t.batteryVoltage=optionalDouble(n,"battery_voltage",0.0,5.0);
    if(Boolean.TRUE.equals(t.gpsValid)&&(t.latitude==null||t.longitude==null))throw new IllegalArgumentException("gps_valid=true requires coordinates");

@@ -38,10 +38,13 @@ static constexpr uint32_t SERIAL_LOG_INTERVAL_MS = 1000;
 // Hardware Limits conforming to Smart Cane V2 verified logic
 static constexpr float FRONT_LIMIT_CM = 50.0f;
 static constexpr float DOWN_LIMIT_CM = 25.0f;
-// The 3-pin sensor is noisy while wet, so use an averaged ADC value.
-// A low threshold treated dry electrical noise as water.
-static constexpr int WATER_WET_THRESHOLD_ADC = 1800;
+// Measured with the installed 3-pin sensor: dry is normally below ~100 ADC
+// and wet is around 250+ ADC. Keep hysteresis to prevent borderline noise.
 static constexpr uint8_t WATER_ADC_SAMPLES = 8;
+static constexpr int WATER_WET_THRESHOLD_ADC = 180;
+static constexpr int WATER_DRY_THRESHOLD_ADC = 120;
+static constexpr uint8_t WATER_CONFIRM_SAMPLES = 3;
+static constexpr uint8_t WATER_CLEAR_SAMPLES = 3;
 static constexpr uint32_t GPS_FIX_MAX_AGE_MS = 10000;
 static constexpr uint32_t MOTOR_OBSTACLE_CYCLE_MS = 4000;
 static constexpr uint32_t MOTOR_OBSTACLE_ON_MS = 1000;
@@ -69,6 +72,8 @@ float downCM = -1.0f;
 float tiltAngle = 0.0f;
 int waterADC = 0;
 bool waterDetected = false;
+uint8_t waterConfirmCount = 0;
+uint8_t waterClearCount = 0;
 bool isDark = false;
 bool frontDanger = false;
 bool downDanger = false;
@@ -76,6 +81,48 @@ bool motorActive = false;
 float lastAccelX = 0.0f;
 float lastAccelY = 0.0f;
 float lastAccelZ = 0.0f;
+
+int readWaterAdcAverage() {
+  uint32_t waterSum = 0;
+  for (uint8_t i = 0; i < WATER_ADC_SAMPLES; ++i) {
+    waterSum += analogRead(Pin::WATER_ADC);
+    delayMicroseconds(250);
+  }
+  return static_cast<int>(waterSum / WATER_ADC_SAMPLES);
+}
+
+void updateWaterDetection(int sample) {
+  const bool wetCandidate = sample >= WATER_WET_THRESHOLD_ADC;
+  const bool dryCandidate = sample <= WATER_DRY_THRESHOLD_ADC;
+
+  if (!waterDetected) {
+    waterClearCount = 0;
+    if (wetCandidate) {
+      if (waterConfirmCount < WATER_CONFIRM_SAMPLES) ++waterConfirmCount;
+      if (waterConfirmCount >= WATER_CONFIRM_SAMPLES) {
+        waterDetected = true;
+        waterConfirmCount = 0;
+        Serial.printf("[WATER] DETECTED adc=%d threshold=%d\n",
+                      sample, WATER_WET_THRESHOLD_ADC);
+      }
+    } else {
+      waterConfirmCount = 0;
+    }
+  } else {
+    waterConfirmCount = 0;
+    if (dryCandidate) {
+      if (waterClearCount < WATER_CLEAR_SAMPLES) ++waterClearCount;
+      if (waterClearCount >= WATER_CLEAR_SAMPLES) {
+        waterDetected = false;
+        waterClearCount = 0;
+        Serial.printf("[WATER] CLEARED adc=%d threshold=%d\n",
+                      sample, WATER_DRY_THRESHOLD_ADC);
+      }
+    } else {
+      waterClearCount = 0;
+    }
+  }
+}
 
 bool hasFreshGpsFix() {
   return gps.location.isValid() && gps.location.age() <= GPS_FIX_MAX_AGE_MS;
@@ -399,14 +446,10 @@ void loop() {
     frontDanger = (frontCM > 0 && frontCM < FRONT_LIMIT_CM);
     downDanger = (downCM > DOWN_LIMIT_CM);
 
-    // Average several samples: the exposed water traces fluctuate while wet.
-    uint32_t waterSum = 0;
-    for (uint8_t i = 0; i < WATER_ADC_SAMPLES; ++i) {
-      waterSum += analogRead(Pin::WATER_ADC);
-      delayMicroseconds(250);
-    }
-    waterADC = static_cast<int>(waterSum / WATER_ADC_SAMPLES);
-    waterDetected = (waterADC >= WATER_WET_THRESHOLD_ADC);
+    // Average several samples and require consecutive confirmations to
+    // reject electrical noise from the exposed water traces.
+    waterADC = readWaterAdcAverage();
+    updateWaterDetection(waterADC);
   }
 
   // 4. Local Buzzer Control (Transistor switch: digitalWrite HIGH/LOW)

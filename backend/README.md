@@ -10,17 +10,16 @@ Start Mosquitto and PostgreSQL from the project root:
 docker compose --env-file .env -f infra/compose.yaml up -d
 ```
 
-Set database credentials in the backend process environment, then run:
+From the `backend` directory, the app automatically loads the project-root `.env`
+for PostgreSQL and Telegram credentials. Environment variables still override
+values from that file. Then run:
 
 ```powershell
-$env:DB_PASSWORD = '<local PostgreSQL password>'
-$env:TELEGRAM_BOT_TOKEN = '<bot token>'
-$env:TELEGRAM_CHAT_ID = '<test chat id>'
 mvn test
 mvn spring-boot:run
 ```
 
-Telegram variables are optional. If absent, events are still saved and Telegram is skipped. Configure them only in a local environment; never commit real credentials. Use a test bot/chat while running notification integration cases.
+Telegram variables are optional. If absent, events are still saved and Telegram is skipped. Keep real credentials in the untracked `.env` or in the process environment; never commit them. Use a test bot/chat while running notification integration cases.
 
 The backend notifies for committed SOS and `CANE_FALL_ALERT` incidents, includes a Maps URL only for validated GPS coordinates, and ignores duplicate `event_id` values. `CANCEL` and `CANE_FALL_SUSPECTED` are stored without Telegram notifications.
 
