@@ -1,6 +1,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
+#include <time.h>
 #include <WiFi.h>
 #include <Wire.h>
 #include <HardwareSerial.h>
@@ -9,6 +10,23 @@
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
 #include <TinyGPSPlus.h>
+
+#ifndef ENABLE_V5_PROTOCOL
+#define ENABLE_V5_PROTOCOL 0
+#endif
+#ifndef ENABLE_VOICE_MOCK
+#define ENABLE_VOICE_MOCK 0
+#endif
+#if ENABLE_V5_PROTOCOL
+#include <ArduinoJson.h>
+#include "OfflineEventQueue.h"
+#include "PreferencesEventStore.h"
+#include "CommandGate.h"
+#include "UtcTime.h"
+#if ENABLE_VOICE_MOCK
+#include "VoiceManager.h"
+#endif
+#endif
 
 #include "WifiSecrets.h" // local-only file; see WifiSecrets.example.h
 #ifndef MQTT_USERNAME
@@ -26,6 +44,37 @@ static const char* TELEMETRY_TOPIC = "smartcane/cane-01/telemetry";
 static const char* EVENT_TOPIC = "smartcane/cane-01/events";
 static const char* STATUS_TOPIC = "smartcane/cane-01/status";
 static const char* COMMAND_TOPIC = "smartcane/cane-01/commands";
+#if ENABLE_V5_PROTOCOL
+static const char* EVENT_ACK_TOPIC = "smartcane/cane-01/event-acks";
+PreferencesEventStore eventStore;
+OfflineEventQueue pendingEvents(eventStore);
+uint32_t lastEventRetry = 0;
+uint32_t telemetrySequence = 0;
+uint32_t retryOffset = 0;
+CommandGate commandGate;
+char lastStoredSosId[80] = {};
+static const char* COMMAND_ACK_TOPIC = "smartcane/cane-01/command-acks";
+#if ENABLE_VOICE_MOCK
+class SerialVoicePlayer : public IVoicePlayer {
+ public:
+  VoiceResult start(VoiceClip clip) override {
+    Serial.printf("[VOICE] SIMULATED: %s\n", VoiceManager::name(clip));
+    return VoiceResult::SIMULATED;
+  }
+};
+SerialVoicePlayer serialVoicePlayer;
+VoiceManager voiceManager(serialVoicePlayer);
+#endif
+
+bool safeIdentifier(const char* value, size_t maxLength) {
+  if (!value || !value[0] || strlen(value) >= maxLength) return false;
+  for (const char* c = value; *c; ++c)
+    if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') ||
+          (*c >= '0' && *c <= '9') || *c == '-' || *c == '_')) return false;
+  return true;
+}
+
+#endif
 
 // Keep the live dashboard responsive without writing two database rows per
 // second.  Safety decisions remain local and run every loop; only telemetry
@@ -202,6 +251,9 @@ void ensureMqtt(uint32_t now) {
   if (mqtt.connect(MQTT_HOST, MQTT_PORT)) {
     Serial.println("[MQTT] Connected successfully!");
     mqtt.subscribe(COMMAND_TOPIC, 1);
+#if ENABLE_V5_PROTOCOL
+    mqtt.subscribe(EVENT_ACK_TOPIC, 1);
+#endif
     Serial.printf("[MQTT] Subscribed to %s\n", COMMAND_TOPIC);
     publishMessage(STATUS_TOPIC, "online", 0, true);
   } else {
@@ -212,6 +264,11 @@ void ensureMqtt(uint32_t now) {
 void handleMqttCommand(uint32_t nowMs) {
   const int messageSize = mqtt.parseMessage();
   if (messageSize <= 0) return;
+  if (messageSize > 1024) {
+    while (mqtt.available()) mqtt.read();
+    Serial.println("[MQTT] discarded oversized command/ACK");
+    return;
+  }
 
   const String topic = mqtt.messageTopic();
   String payload;
@@ -219,6 +276,67 @@ void handleMqttCommand(uint32_t nowMs) {
   while (mqtt.available()) payload += static_cast<char>(mqtt.read());
   payload.trim();
 
+#if ENABLE_V5_PROTOCOL
+  if (topic == EVENT_ACK_TOPIC) {
+    JsonDocument ack;
+    if (messageSize <= 512 && !deserializeJson(ack, payload) &&
+        ack["schema_version"].is<int>() && ack["schema_version"].as<int>() == 5 &&
+        ack["device_id"].is<const char*>() && ack["event_id"].is<const char*>() &&
+        ack["status"].is<const char*>()) {
+      const PendingEvent* matching = nullptr;
+      for (size_t i = 0; i < pendingEvents.size(); ++i) {
+        const PendingEvent* item = pendingEvents.atOffset(i);
+        if (item && !strcmp(item->eventId, ack["event_id"].as<const char*>())) matching = item;
+      }
+      const bool wasSos = matching && strstr(matching->payload, "\"type\":\"SOS\"");
+      const bool stored = pendingEvents.acknowledge(ack["device_id"].as<const char*>(),
+          DEVICE_ID, ack["event_id"].as<const char*>(), ack["status"].as<const char*>());
+      if (stored && wasSos) {
+        strncpy(lastStoredSosId, ack["event_id"].as<const char*>(), sizeof(lastStoredSosId) - 1);
+#if ENABLE_VOICE_MOCK
+        voiceManager.request(VoiceClip::SOS_STORED, nowMs);
+#endif
+      }
+      Serial.printf("[EVENT ACK] %s\n", stored ? "STORED" : "ignored");
+    }
+    return;
+  }
+  if (topic == COMMAND_TOPIC && payload.startsWith("{")) {
+    JsonDocument command;
+    if (messageSize > 512 || deserializeJson(command, payload) ||
+        !command["device_id"].is<const char*>() ||
+        strcmp(command["device_id"].as<const char*>(), DEVICE_ID) ||
+        !command["command_id"].is<const char*>() ||
+        !command["target_event_id"].is<const char*>() ||
+        !command["type"].is<const char*>()) return;
+    const char* commandId = command["command_id"].as<const char*>();
+    const char* target = command["target_event_id"].as<const char*>();
+    const char* type = command["type"].as<const char*>();
+    if (!safeIdentifier(commandId, 96) || !safeIdentifier(target, 80)) return;
+    const auto decision = commandGate.check(DEVICE_ID, DEVICE_ID, commandId,
+        target, lastStoredSosId, type,
+        parseUtcSeconds(command["issued_at"].as<const char*>()),
+        parseUtcSeconds(command["expires_at"].as<const char*>()),
+        static_cast<int64_t>(time(nullptr)));
+    const char* voiceStatus = "UNAVAILABLE";
+#if ENABLE_VOICE_MOCK
+    if (decision == CommandDecision::APPLIED &&
+        voiceManager.request(VoiceClip::CAREGIVER_ACK, nowMs)) voiceStatus = "QUEUED";
+    if (decision == CommandDecision::DUPLICATE) voiceStatus = "QUEUED";
+#endif
+    char reply[320];
+    const int written = snprintf(reply, sizeof(reply),
+      "{\"schema_version\":5,\"device_id\":\"%s\",\"command_id\":\"%s\","
+      "\"target_event_id\":\"%s\",\"status\":\"%s\",\"voice_status\":\"%s\"}",
+      DEVICE_ID, commandId, target,
+      decision == CommandDecision::REJECTED ? "REJECTED" : "APPLIED", voiceStatus);
+    if (written > 0 && written < static_cast<int>(sizeof(reply)))
+      publishMessage(COMMAND_ACK_TOPIC, reply, 1);
+    Serial.printf("[COMMAND] id=%s result=%s voice=%s\n", commandId,
+                  decision == CommandDecision::REJECTED ? "REJECTED" : "APPLIED", voiceStatus);
+    return;
+  }
+#endif
   Serial.printf("[MQTT COMMAND] topic=%s payload=%s\n", topic.c_str(), payload.c_str());
   if (topic == COMMAND_TOPIC && payload == "CANCEL_SOS") {
     safety.cancel(nowMs);
@@ -236,6 +354,56 @@ const char* safetyEventName(SafetyEventType type) {
 }
 
 void publishSafetyEvents() {
+#if ENABLE_V5_PROTOCOL
+  SafetyEvent event;
+  // Capture once, before checking MQTT. The persisted payload is replayed
+  // byte-for-byte after reconnect or reboot; a PUBACK never removes it.
+  if (safety.peekEvent(event)) {
+#if ENABLE_VOICE_MOCK
+    if (event.type == SafetyEventType::SOS) voiceManager.request(VoiceClip::SOS_LOCAL, millis());
+#endif
+    char eventId[80];
+    char payload[384];
+    const uint32_t macSuffix = static_cast<uint32_t>(ESP.getEfuseMac() & 0xFFFFFFFF);
+    snprintf(eventId, sizeof(eventId), "cane-01-%08lX-%08lX-%lu",
+             static_cast<unsigned long>(macSuffix),
+             static_cast<unsigned long>(bootNonce),
+             static_cast<unsigned long>(++eventCounter));
+    const bool fix = hasFreshGpsFix();
+    char coords[96];
+    if (fix) snprintf(coords, sizeof(coords), "\"latitude\":%.6f,\"longitude\":%.6f,",
+                      gps.location.lat(), gps.location.lng());
+    else strcpy(coords, "\"latitude\":null,\"longitude\":null,");
+    const int length = snprintf(payload, sizeof(payload),
+      "{\"schema_version\":5,\"event_id\":\"%s\",\"device_id\":\"%s\",\"type\":\"%s\","
+      "\"boot_id\":\"%08lX\",\"occurred_ms\":%lu,%s\"gps_valid\":%s,\"location_source\":\"%s\"}",
+      eventId, DEVICE_ID, safetyEventName(event.type), static_cast<unsigned long>(bootNonce),
+      static_cast<unsigned long>(event.occurredAtMs), coords,
+      fix ? "true" : "false", fix ? "GNSS" : "NONE");
+    if (length > 0 && length < static_cast<int>(sizeof(payload)) &&
+        pendingEvents.enqueue(eventId, payload)) {
+      SafetyEvent captured;
+      safety.popEvent(captured);
+      Serial.printf("[EVENT QUEUED] %s pending=%u\n", eventId,
+                    static_cast<unsigned>(pendingEvents.size()));
+    } else {
+      // Do not pop the RAM event if persistence failed or all slots are full.
+      // The existing local alarm remains active independently of transport.
+      static uint32_t lastWarning = 0;
+      if (millis() - lastWarning >= 5000) {
+        lastWarning = millis();
+        Serial.println("[EVENT STORAGE] DEGRADED: pending event not persisted");
+      }
+    }
+  }
+  const PendingEvent* next = pendingEvents.atOffset(retryOffset);
+  if (mqtt.connected() && next && (lastEventRetry == 0 || millis() - lastEventRetry >= 5000)) {
+    lastEventRetry = millis();
+    const bool ok = publishMessage(EVENT_TOPIC, next->payload, 1);
+    Serial.printf("[EVENT RETRY] %s id=%s\n", ok ? "broker accepted" : "failed", next->eventId);
+    if (ok) ++retryOffset;
+  }
+#else
   SafetyEvent event;
   // Do not remove an event until MQTT confirms publication.  Previously an
   // offline/reconnecting MQTT connection silently discarded SOS events.
@@ -271,6 +439,7 @@ void publishSafetyEvents() {
     SafetyEvent delivered;
     safety.popEvent(delivered);
   }
+#endif
 }
 
 // ================= TELEMETRY =================
@@ -299,7 +468,7 @@ void publishTelemetry(uint32_t now) {
     snprintf(tiltBuffer, sizeof(tiltBuffer), "null");
   }
 
-  char json[520];
+  char json[768];
   const bool fallWarning = safety.isFallWarning();
   const uint32_t fallWarningRemainingMs = safety.fallWarningRemainingMs(now);
   // light_level is 1 (dark) or 0 (light) from LDR DO
@@ -327,6 +496,25 @@ void publishTelemetry(uint32_t now) {
       safety.isEmergency() ? "true" : "false");
   }
 
+#if ENABLE_V5_PROTOCOL
+  // Preserve V4 sensor fields while adding V5 source/quality metadata.
+  const size_t used = strlen(json);
+  if (used > 1 && json[used - 1] == '}') {
+    json[used - 1] = 0;
+    char extra[224];
+    const bool fix = hasFreshGpsFix();
+    const unsigned satellites = gps.satellites.isValid() ? gps.satellites.value() : 0;
+    const float hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 0.0f;
+    snprintf(extra, sizeof(extra),
+      ",\"schema_version\":5,\"boot_id\":\"%08lX\",\"seq\":%lu,\"network_type\":\"WIFI\","
+      "\"location_source\":\"%s\",\"gps_satellites\":%u,\"gps_hdop\":%.2f,\"gps_fix_age_ms\":%lu}",
+      static_cast<unsigned long>(bootNonce), static_cast<unsigned long>(++telemetrySequence),
+      fix ? "GNSS" : "NONE", satellites, hdop,
+      fix ? static_cast<unsigned long>(gps.location.age()) : 0UL);
+    if (used + strlen(extra) < sizeof(json)) strcat(json, extra);
+    else { json[used - 1] = '}'; json[used] = 0; }
+  }
+#endif
   const bool ok = publishMessage(TELEMETRY_TOPIC, json, 0);
   Serial.printf("[TELEMETRY] %s %s\n", ok ? "OK" : "FAILED", json);
 }
@@ -337,6 +525,12 @@ void setup() {
   bootNonce = esp_random();
   if (bootNonce == 0) bootNonce = micros();
   Serial.printf("[EVENTS] boot nonce=%08lX\n", static_cast<unsigned long>(bootNonce));
+#if ENABLE_V5_PROTOCOL
+  if (eventStore.begin()) pendingEvents.recover();
+  else Serial.println("[EVENT STORAGE] NVS unavailable; events remain in SafetyModule RAM");
+  Serial.printf("[EVENT STORAGE] recovered=%u degraded=%s\n",
+      static_cast<unsigned>(pendingEvents.size()), pendingEvents.degraded() ? "YES" : "NO");
+#endif
 
   // 1. HC-SR04 Pins
   pinMode(Pin::HC_FRONT_TRIG, OUTPUT);
@@ -379,7 +573,7 @@ void setup() {
   WiFi.mode(WIFI_STA);
   mqtt.setKeepAliveInterval(60000);
   mqtt.setConnectionTimeout(1000); // Bounds blocking to protect real-time safety loop
-  mqtt.setTxPayloadSize(512);
+  mqtt.setTxPayloadSize(1024);
 
   if (strlen(MQTT_USERNAME) > 0) {
     mqtt.setUsernamePassword(MQTT_USERNAME, MQTT_PASSWORD);
@@ -483,6 +677,11 @@ void loop() {
   static bool wasWifiConnected = false;
   if (wifiConnected && !wasWifiConnected) {
     Serial.printf("[WIFI] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+#if ENABLE_V5_PROTOCOL
+    // Starts SNTP asynchronously. Until UTC is valid, command expiry checks
+    // fail closed and no caregiver action is applied.
+    configTime(0, 0, "pool.ntp.org");
+#endif
   } else if (!wifiConnected && wasWifiConnected) {
     Serial.println("[WIFI] Disconnected!");
   }
@@ -502,6 +701,9 @@ void loop() {
 
   // 6. Publish Safety Events (QoS 1)
   publishSafetyEvents();
+#if ENABLE_V5_PROTOCOL && ENABLE_VOICE_MOCK
+  voiceManager.tick(now);
+#endif
 
   // 7. Serial Diagnostics
   if (now - lastSerialLog >= SERIAL_LOG_INTERVAL_MS) {

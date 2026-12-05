@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "language": "vi-VN",
+  "clips": [
+    {"id": "READY", "file": "0001.mp3", "text": "Gậy đã sẵn sàng.", "priority": 10, "cooldown_ms": 10000},
+    {"id": "OBSTACLE", "file": "0002.mp3", "text": "Có vật cản phía trước.", "priority": 25, "cooldown_ms": 8000},
+    {"id": "GROUND", "file": "0003.mp3", "text": "Có thay đổi khoảng cách mặt đất.", "priority": 25, "cooldown_ms": 8000},
+    {"id": "WATER", "file": "0004.mp3", "text": "Cảm biến phát hiện nước.", "priority": 10, "cooldown_ms": 10000},
+    {"id": "GPS_LOST", "file": "0005.mp3", "text": "Chưa xác định được vị trí GPS.", "priority": 10, "cooldown_ms": 10000},
+    {"id": "NETWORK_LOST", "file": "0006.mp3", "text": "Mất kết nối mạng.", "priority": 10, "cooldown_ms": 10000},
+    {"id": "SOS_LOCAL", "file": "0007.mp3", "text": "Đã kích hoạt yêu cầu trợ giúp tại chỗ.", "priority": 100, "cooldown_ms": 2000},
+    {"id": "SOS_STORED", "file": "0008.mp3", "text": "Máy chủ đã nhận yêu cầu trợ giúp.", "priority": 80, "cooldown_ms": 2000},
+    {"id": "CAREGIVER_ACK", "file": "0009.mp3", "text": "Người thân đã xác nhận thông báo.", "priority": 90, "cooldown_ms": 2000},
+    {"id": "SOS_CANCEL", "file": "0010.mp3", "text": "Đã hủy cảnh báo tại chỗ.", "priority": 70, "cooldown_ms": 10000}
+  ]
+}

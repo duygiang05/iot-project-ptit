@@ -1,0 +1,1 @@
+{"schema_version":5,"event_id":"cane-connect-sim-01-test-event-0001","device_id":"cane-connect-sim-01","type":"SOS","timestamp":"2026-12-05T08:00:00Z","latitude":null,"longitude":null,"gps_valid":false,"location_source":"NONE","location_timestamp":null,"simulated":true}

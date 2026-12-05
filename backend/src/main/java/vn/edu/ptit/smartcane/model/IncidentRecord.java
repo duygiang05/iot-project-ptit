@@ -11,6 +11,11 @@ public class IncidentRecord {
  public Instant deviceTimestamp;
  public Double latitude,longitude;
  public Boolean gpsValid;
+ public Integer schemaVersion;
+ public String locationSource, targetEventId;
+ public Instant locationTimestamp;
+ public Boolean simulated;
+ public String payloadHash;
  protected IncidentRecord() {}
  public IncidentRecord(String e,String d,String t,Instant r){eventId=e;deviceId=d;type=t;receivedAt=r;}
 }

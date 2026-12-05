@@ -15,6 +15,23 @@ backend/target/
 **/target/
 .m2/
 .platformio-core/
+.npm-cache/
+.gradle-home/
+/.gradle/
+.venv-sim/
+simulator/.state/
+tests/.state/
+frontend/config.local.js
+mobile/node_modules/
+mobile/www/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/build/
+mobile/android/build/
+mobile/android/capacitor-cordova-android-plugins/build/
+mobile/android/app/google-services.json
+*.keystore
+tests/*.exe
 # IDE
 .idea/
 .vscode/*

@@ -9,7 +9,6 @@ import java.util.Map;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -25,7 +24,6 @@ import vn.edu.ptit.smartcane.repo.TelemetryRepository;
 
 @RestController
 @RequestMapping("/api/devices")
-@CrossOrigin(origins = {"http://localhost:5500", "http://127.0.0.1:5500"})
 public class ReadApi {
 
     private static final int MAX_LIMIT = 500;
@@ -82,7 +80,58 @@ public class ReadApi {
         response.put("online", online);
         response.put("last_seen", lastSeen);
         response.put("status_source", "telemetry_freshness");
+        response.put("network_type", rows.isEmpty() ? "UNKNOWN" :
+                rows.get(0).networkType == null ? "UNKNOWN" : rows.get(0).networkType);
+        response.put("simulated", rows.isEmpty() ? null : rows.get(0).simulated);
         return response;
+    }
+
+    @GetMapping("/{id}/location/latest")
+    public Map<String, Object> latestLocation(@PathVariable String id) {
+        List<TelemetryRecord> rows = telemetry.findBestLocation(
+                id, PageRequest.of(0, 1));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("device_id", id);
+        if (rows.isEmpty()) {
+            result.put("source", "NONE");
+            result.put("latitude", null);
+            result.put("longitude", null);
+            result.put("location_timestamp", null);
+            result.put("age_ms", null);
+            return result;
+        }
+        TelemetryRecord row = rows.get(0);
+        Instant fixTime = row.locationTimestamp != null ? row.locationTimestamp :
+                row.deviceTimestamp != null ? row.deviceTimestamp : row.receivedAt;
+        long ageMs = Math.max(0, Duration.between(fixTime, Instant.now()).toMillis());
+        String source = ageMs > 30_000 || "LAST_KNOWN".equals(row.locationSource)
+                ? "LAST_KNOWN" : row.locationSource == null ? "GNSS" : row.locationSource;
+        result.put("source", source);
+        result.put("latitude", row.latitude);
+        result.put("longitude", row.longitude);
+        result.put("location_timestamp", fixTime);
+        result.put("age_ms", ageMs);
+        result.put("accuracy_m", row.locationAccuracyM);
+        result.put("gps_satellites", row.gpsSatellites);
+        result.put("gps_hdop", row.gpsHdop);
+        return result;
+    }
+
+    @GetMapping("/{id}/locations")
+    public List<Map<String, Object>> locations(@PathVariable String id, @RequestParam Instant from,
+            @RequestParam Instant to, @RequestParam(defaultValue = "100") int limit) {
+        if (from.isAfter(to) || Duration.between(from, to).toDays() > 7)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid time window");
+        return telemetry.findByDeviceIdAndReceivedAtBetweenAndLatitudeIsNotNullAndLongitudeIsNotNullOrderByReceivedAtDesc(
+                id, from, to, PageRequest.of(0, bounded(limit, MAX_LIMIT))).stream().map(row -> {
+                    Map<String, Object> point = new LinkedHashMap<>();
+                    point.put("latitude", row.latitude);
+                    point.put("longitude", row.longitude);
+                    point.put("source", row.locationSource == null ? "GNSS" : row.locationSource);
+                    point.put("location_timestamp", row.locationTimestamp != null ? row.locationTimestamp : row.receivedAt);
+                    point.put("accuracy_m", row.locationAccuracyM);
+                    return point;
+                }).toList();
     }
 
     private int bounded(int limit, int max) {

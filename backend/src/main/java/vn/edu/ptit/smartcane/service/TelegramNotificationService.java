@@ -31,18 +31,21 @@ public class TelegramNotificationService {
     private static final long[] RETRY_DELAYS_MS = {0L, 2000L, 5000L};
     private final String botToken;
     private final String chatId;
+    private final boolean enabled;
     public TelegramNotificationService(
             @Value("${smartcane.telegram.bot-token:}") String botToken,
-            @Value("${smartcane.telegram.chat-id:}") String chatId) {
+            @Value("${smartcane.telegram.chat-id:}") String chatId,
+            @Value("${smartcane.telegram.enabled:false}") boolean enabled) {
         this.botToken = botToken;
         this.chatId = chatId;
+        this.enabled = enabled;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     @Async("telegramExecutor")
     public void onSaved(RealtimeSaved saved) {
         if (!"incident".equals(saved.type()) || !(saved.data() instanceof IncidentRecord incident)) return;
-        if (!shouldNotify(incident)) return;
+        if (!enabled || Boolean.TRUE.equals(incident.simulated) || !shouldNotify(incident)) return;
         if (botToken.isBlank() || chatId.isBlank()) {
             System.out.println("[TELEGRAM] not configured; skipped event_id=" + incident.eventId);
             return;

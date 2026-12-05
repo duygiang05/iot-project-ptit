@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1627">
+  <title>Smart Cane Connect Pro</title>
+  <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <section id="login" class="card">
+      <h1>Smart Cane Connect Pro</h1>
+      <p>Đăng nhập để xem thiết bị đã được cấp quyền.</p>
+      <label>Địa chỉ API HTTPS <input id="api-url" type="url" placeholder="https://your-server.example" autocomplete="url"></label>
+      <label>Tài khoản <input id="login-name" autocomplete="username"></label>
+      <label>Mật khẩu <input id="password" type="password" autocomplete="current-password"></label>
+      <button id="login-button">Đăng nhập</button>
+      <p id="login-error" role="alert"></p>
+    </section>
+
+    <div id="shell" hidden>
+      <header><h1>Smart Cane</h1><span id="sim-badge" class="badge" hidden>SIMULATOR</span></header>
+      <div id="global-status" role="status">Đang tải…</div>
+      <section id="overview" class="screen card">
+        <h2>Tổng quan</h2>
+        <p id="device-name">—</p>
+        <dl><dt>Kết nối</dt><dd id="online">—</dd><dt>Lần nhận dữ liệu</dt><dd id="last-seen">—</dd>
+          <dt>Mạng</dt><dd id="network">—</dd><dt>Pin</dt><dd id="battery">Chưa đo</dd>
+          <dt>Vật cản trước</dt><dd id="front-distance">—</dd><dt>Khoảng cách mặt đất</dt><dd id="down-distance">—</dd>
+          <dt>Nước</dt><dd id="water">—</dd><dt>SOS tại gậy</dt><dd id="sos-state">—</dd></dl>
+      </section>
+      <section id="map-screen" class="screen card" hidden><h2>Vị trí gậy</h2><p id="location-note">Đang tải…</p><div id="map" aria-label="Bản đồ vị trí gậy"></div></section>
+      <section id="history" class="screen card" hidden><h2>Lịch sử vị trí</h2><button id="history-load">Tải 24 giờ gần đây</button><p id="history-state">Chưa tải dữ liệu.</p><ol id="history-list"></ol></section>
+      <section id="sos" class="screen card" hidden><h2>SOS và thông báo</h2><button id="incidents-load">Làm mới</button><div id="incident-list"></div><div id="incident-detail"></div></section>
+      <section id="geofence" class="screen card" hidden><h2>Vùng theo dõi</h2><p>Vùng này hỗ trợ cảnh báo, không bảo đảm an toàn di chuyển.</p><label>Vĩ độ tâm <input id="fence-lat" type="number" min="-90" max="90" step="any"></label><label>Kinh độ tâm <input id="fence-lon" type="number" min="-180" max="180" step="any"></label><label>Bán kính (m) <input id="fence-radius" type="number" min="20" max="50000"></label><label class="row"><input id="fence-enabled" type="checkbox"> Bật cảnh báo</label><p id="fence-state">Chưa cấu hình.</p><button id="fence-save">Lưu vùng</button></section>
+      <section id="settings" class="screen card" hidden><h2>Cài đặt</h2><label>Thiết bị được cấp quyền <select id="device-select"></select></label><p id="account"></p><p id="push-state">Thông báo đẩy: chưa cấu hình</p><button id="push-enable">Bật thông báo</button><button id="logout-button">Đăng xuất</button><small>Phiên bản 0.1.0 · Nguyên mẫu học tập</small></section>
+      <nav aria-label="Điều hướng"><button data-screen="overview">Tổng quan</button><button data-screen="map-screen">Bản đồ</button><button data-screen="history">Lịch sử</button><button data-screen="sos">SOS</button><button data-screen="geofence">Vùng</button><button data-screen="settings">Cài đặt</button></nav>
+    </div>
+  </main>
+  <script src="./vendor/leaflet/leaflet.js"></script>
+  <script src="./shared-data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

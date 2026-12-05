@@ -1,0 +1,75 @@
+# TEMPLATE ONLY. Do not deploy until M5 security, migrations, certificates and device TLS are verified.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?required}
+      POSTGRES_USER: ${POSTGRES_USER:?required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      TZ: UTC
+    volumes:
+      - prod_pgdata:/var/lib/postgresql/data
+    networks: [private]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "8883:8883"
+    volumes:
+      - ./mosquitto.prod.conf:/mosquitto/config/mosquitto.conf:ro
+      - ${MOSQUITTO_PASSWD_FILE:?required}:/mosquitto/config/passwd:ro
+      - ${MOSQUITTO_ACL_FILE:?required}:/mosquitto/config/acl:ro
+      - ${MQTT_TLS_CERT_DIR:?required}:/mosquitto/certs:ro
+      - prod_mqttdata:/mosquitto/data
+    networks: [private]
+    restart: unless-stopped
+  backend:
+    build:
+      context: ../backend
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:?required}
+      DB_USER: ${POSTGRES_USER:?required}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      MQTT_URL: ssl://mosquitto:8883
+      MQTT_USERNAME: ${MQTT_BACKEND_USERNAME:?required}
+      MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:?required}
+      SECURITY_ENABLED: "true"
+      SECURITY_BOOTSTRAP_LOGIN: ${SECURITY_BOOTSTRAP_LOGIN:-}
+      SECURITY_BOOTSTRAP_PASSWORD: ${SECURITY_BOOTSTRAP_PASSWORD:-}
+      SECURITY_BOOTSTRAP_DEVICE_ID: ${SECURITY_BOOTSTRAP_DEVICE_ID:-}
+      SECURITY_BOOTSTRAP_DEVICE_TYPE: ${SECURITY_BOOTSTRAP_DEVICE_TYPE:-}
+      NOTIFICATION_PROVIDER: ${NOTIFICATION_PROVIDER:?required}
+      SMARTCANE_CORS_ORIGINS: ${SMARTCANE_CORS_ORIGINS:?required}
+      TZ: UTC
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [private]
+    restart: unless-stopped
+  caddy:
+    image: caddy:2
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?required}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.prod:/etc/caddy/Caddyfile:ro
+      - prod_caddydata:/data
+      - prod_caddyconfig:/config
+    depends_on: [backend]
+    networks: [private]
+    restart: unless-stopped
+networks:
+  private:
+volumes:
+  prod_pgdata:
+  prod_mqttdata:
+  prod_caddydata:
+  prod_caddyconfig:

@@ -22,6 +22,7 @@ import org.springframework.integration.mqtt.support.MqttHeaders;
 import org.springframework.messaging.MessageChannel;
 
 import vn.edu.ptit.smartcane.service.MessageService;
+import vn.edu.ptit.smartcane.service.CommandService;
 
 @Configuration
 public class MqttConfig {
@@ -83,6 +84,7 @@ public class MqttConfig {
             @Value("${smartcane.mqtt.client-id}") String clientId,
             @Value("${smartcane.mqtt.topic}") String telemetry,
             @Value("${smartcane.mqtt.events-topic}") String events,
+            @Value("${smartcane.mqtt.command-acks-topic:smartcane/+/command-acks}") String commandAcks,
             MqttPahoClientFactory mqttClientFactory,
             MessageChannel mqttInput) {
 
@@ -91,7 +93,8 @@ public class MqttConfig {
                         clientId,
                         mqttClientFactory,
                         telemetry,
-                        events
+                        events,
+                        commandAcks
                 );
 
         adapter.setQos(1);
@@ -104,7 +107,8 @@ public class MqttConfig {
     @Bean
     public IntegrationFlow mqttFlow(
             MessageChannel mqttInput,
-            MessageService service) {
+            MessageService service,
+            CommandService commandService) {
 
         return IntegrationFlow.from(mqttInput)
                 .handle(message -> {
@@ -118,7 +122,8 @@ public class MqttConfig {
                             : String.valueOf(raw);
 
                     try {
-                        service.process(topic, payload);
+                        if (topic != null && topic.endsWith("/command-acks")) commandService.processAck(topic, payload);
+                        else service.process(topic, payload);
                     } catch (IllegalArgumentException exception) {
                         System.err.println(
                                 "[MQTT INVALID] " + exception.getMessage()

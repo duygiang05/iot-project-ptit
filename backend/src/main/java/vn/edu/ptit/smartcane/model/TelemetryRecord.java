@@ -11,6 +11,12 @@ public class TelemetryRecord {
  public Boolean gpsValid, waterDetected, ledOn, motorOn, fallWarning, sosActive;
  public Integer lightLevel, waterAdc;
  public Long fallWarningRemainingMs;
+ public Integer schemaVersion, gpsSatellites, batteryPercent;
+ public Long seq, gpsFixAgeMs;
+ public String bootId, locationSource, networkType, voiceState;
+ public Instant locationTimestamp;
+ public Double gpsHdop, locationAccuracyM;
+ public Boolean simulated;
  protected TelemetryRecord() {}
  public TelemetryRecord(String d,Instant r){deviceId=d;receivedAt=r;}
 }

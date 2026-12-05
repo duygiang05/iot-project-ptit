@@ -1,0 +1,8 @@
+{$SITE_DOMAIN} {
+  encode gzip
+  @stream path /api/devices/*/stream
+  header @stream Cache-Control "no-store"
+  reverse_proxy backend:8081 {
+    flush_interval -1
+  }
+}

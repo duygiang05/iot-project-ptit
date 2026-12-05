@@ -1,0 +1,16 @@
+# Device username MUST equal its registered device_id. Supply a distinct password per device.
+pattern write smartcane/%u/telemetry
+pattern write smartcane/%u/events
+pattern write smartcane/%u/status
+pattern write smartcane/%u/command-acks
+pattern read smartcane/%u/event-acks
+pattern read smartcane/%u/commands
+
+# Backend service account is distinct from device accounts.
+user backend
+topic read smartcane/+/telemetry
+topic read smartcane/+/events
+topic read smartcane/+/status
+topic read smartcane/+/command-acks
+topic write smartcane/+/event-acks
+topic write smartcane/+/commands

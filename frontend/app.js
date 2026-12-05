@@ -31,8 +31,8 @@ const state = {
     fall_warning_remaining_ms: 0,
     fall_warning_started_at: null,
     sos_active: false,
-    battery_voltage: 4.12,
-    battery_percent: 94,
+    battery_voltage: null,
+    battery_percent: null,
     status: "NORMAL"
   },
   safety: {
@@ -54,11 +54,7 @@ const state = {
     geofence_visible: true,
     path_visible: true
   },
-  path_history: [
-    [DEFAULT_COORDS.lat - 0.0008, DEFAULT_COORDS.lng - 0.0006],
-    [DEFAULT_COORDS.lat - 0.0004, DEFAULT_COORDS.lng - 0.0003],
-    [DEFAULT_COORDS.lat, DEFAULT_COORDS.lng]
-  ],
+  path_history: [],
   events: []
 };
 
@@ -169,7 +165,7 @@ function initMap() {
 
   caneMarker = L.marker([DEFAULT_COORDS.lat, DEFAULT_COORDS.lng], {
     icon: customCaneIcon
-  }).addTo(map);
+  });
 
   geofenceCircle = L.circle(state.geofence.center, {
     color: '#10b981',
@@ -588,16 +584,15 @@ function updateUI() {
   const barBattery = document.getElementById('bar-battery');
 
   if (valBattery && valBatteryVolt && barBattery) {
-    if (backendManager.isLive && (t.battery_voltage === null || t.battery_voltage === undefined)) {
+    if (t.battery_percent === null || t.battery_percent === undefined) {
       valBattery.textContent = "--";
-      valBatteryVolt.textContent = "Chưa kết nối";
+      valBatteryVolt.textContent = t.battery_voltage == null ? "Chưa đo" : `${Number(t.battery_voltage).toFixed(2)} V`;
       barBattery.style.width = "0%";
       barBattery.className = "progress-bar";
     } else {
-      const volt = t.battery_voltage !== null ? Number(t.battery_voltage) : 4.12;
-      valBattery.textContent = `${t.battery_percent || 94}%`;
-      valBatteryVolt.textContent = `${volt.toFixed(2)} V`;
-      barBattery.style.width = `${t.battery_percent || 94}%`;
+      valBattery.textContent = `${t.battery_percent}%`;
+      valBatteryVolt.textContent = t.battery_voltage == null ? "Chưa đo" : `${Number(t.battery_voltage).toFixed(2)} V`;
+      barBattery.style.width = `${t.battery_percent}%`;
       barBattery.className = "progress-bar progress-safe";
     }
   }
@@ -972,7 +967,7 @@ function setupEventListeners() {
       let remoteCancelled = !backendManager.isLive;
       if (backendManager.isLive) {
         try {
-          const response = await fetch(`${backendManager.targetUrl}/api/devices/cane-01/commands/cancel-sos`, {
+          const response = await fetch(`${backendManager.targetUrl}/api/devices/${backendManager.deviceId}/commands/cancel-sos`, {
             method: 'POST',
             cache: 'no-store'
           });
@@ -1172,8 +1167,8 @@ const backendManager = {
   pollInFlight: false,
   reconnectDelay: 1000,
   requestTimeoutMs: 5000,
-  targetUrl: 'http://localhost:8081',
-  deviceId: 'cane-01',
+  targetUrl: window.SMARTCANE_CONFIG.apiBaseUrl,
+  deviceId: window.SMARTCANE_CONFIG.deviceId,
 
   updateBadge(status, text, color) {
     const dot = document.getElementById('backend-status-dot');
@@ -1276,7 +1271,7 @@ const backendManager = {
 
       // 4. Mark LIVE mode as ACTIVE
       this.isLive = true;
-      this.updateBadge('Đã kết nối LIVE tới ' + this.targetUrl, 'Trực Tuyến (LIVE)', '#10b981');
+      this.updateBadge('Đã kết nối tới ' + this.targetUrl, this.deviceId.includes('-sim-') ? 'SIMULATOR' : 'Trực Tuyến (LIVE)', '#10b981');
       addEventLog('BACKEND_CONNECTED', 'Kết nối Backend LIVE thành công', `Đã kết nối Spring Boot (${this.targetUrl}) qua SSE Stream & REST`, 'info');
 
       // 5. Connect SSE Stream (/api/devices/{id}/stream)
@@ -1412,6 +1407,7 @@ const backendManager = {
   handleIncomingTelemetry(payload, markOnline = true) {
     if (!payload || typeof payload !== 'object') return;
     const t = state.telemetry;
+    const shared = window.SmartCaneShared.telemetry(payload);
 
     // Map fields supporting both Java camelCase and MQTT snake_case
     t.device_id = payload.deviceId || payload.device_id || this.deviceId;
@@ -1462,10 +1458,12 @@ const backendManager = {
     const rawLng = payload.longitude;
     t.longitude = (rawLng !== undefined && rawLng !== null) ? parseFloat(rawLng) : null;
 
-    const rawVolt = (payload.batteryVoltage !== undefined) ? payload.batteryVoltage : payload.battery_voltage;
+    const rawVolt = shared.batteryVoltage;
     t.battery_voltage = (rawVolt !== undefined && rawVolt !== null) ? parseFloat(rawVolt) : null;
 
-    t.timestamp = payload.receivedAt || payload.timestamp || new Date().toISOString();
+    const rawPercent = shared.batteryPercent;
+    t.battery_percent = rawPercent == null ? null : Number(rawPercent);
+    t.timestamp = payload.receivedAt || payload.timestamp || null;
     if (markOnline) state.safety.is_online = true;
 
     syncSlidersFromState();
@@ -1509,7 +1507,7 @@ window.addEventListener('DOMContentLoaded', () => {
   updateUI();
 
   // Tự động kết nối LIVE tới Backend Spring Boot nếu đang hoạt động
-  backendManager.connect('http://localhost:8081');
+  if (window.SMARTCANE_CONFIG.mode === 'live') backendManager.connect(window.SMARTCANE_CONFIG.apiBaseUrl);
 
   // Simulation jitter only runs when NOT in Live mode
   setInterval(() => {

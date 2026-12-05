@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.data.domain.Pageable;
 import org.springframework.context.ApplicationEventPublisher;
 import vn.edu.ptit.smartcane.model.IncidentRecord;
 import vn.edu.ptit.smartcane.model.TelemetryRecord;
@@ -13,6 +14,7 @@ import vn.edu.ptit.smartcane.repo.TelemetryRepository;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class MessageServiceTest {
@@ -158,5 +160,63 @@ class MessageServiceTest {
         service.process("smartcane/cane-01/events", """
             {"device_id":"cane-01","event_id":"evt-3","type":"USER_FALL"}
             """));
+  }
+
+  @Test void v5TelemetryWithNoFixAndNoBatteryIsStored() {
+    service.process("smartcane/cane-connect-sim-01/telemetry", """
+        {"schema_version":5,"device_id":"cane-connect-sim-01","simulated":true,
+         "boot_id":"sim-boot-001","seq":1,"gps_valid":false,"location_source":"NONE",
+         "latitude":null,"longitude":null,"battery_percent":null,"network_type":"WIFI",
+         "voice_state":"UNAVAILABLE"}
+        """);
+    var capture = ArgumentCaptor.forClass(TelemetryRecord.class);
+    verify(telemetry).save(capture.capture());
+    assertEquals("NONE", capture.getValue().locationSource);
+    assertNull(capture.getValue().batteryPercent);
+    assertEquals(1L, capture.getValue().seq);
+  }
+
+  @Test void duplicateOrDelayedSequenceFromSameBootDoesNotReplaceCurrentState() {
+    TelemetryRecord previous = new TelemetryRecord("cane-connect-sim-01", java.time.Instant.now());
+    previous.bootId = "sim-boot-001";
+    previous.seq = 8L;
+    when(telemetry.findByDeviceIdAndBootIdAndSeqIsNotNullOrderBySeqDesc(
+        eq("cane-connect-sim-01"), eq("sim-boot-001"), any(Pageable.class)))
+        .thenReturn(java.util.List.of(previous));
+    service.process("smartcane/cane-connect-sim-01/telemetry", """
+        {"schema_version":5,"device_id":"cane-connect-sim-01","boot_id":"sim-boot-001",
+         "seq":7,"gps_valid":true,"location_source":"GNSS",
+         "latitude":10.8,"longitude":106.7}
+        """);
+    service.process("smartcane/cane-connect-sim-01/telemetry", """
+        {"schema_version":5,"device_id":"cane-connect-sim-01","boot_id":"sim-boot-001",
+         "seq":8,"gps_valid":true,"location_source":"GNSS",
+         "latitude":10.9,"longitude":106.8}
+        """);
+    verify(telemetry, never()).save(any());
+    verify(publisher, never()).publishEvent(any());
+  }
+
+  @Test void v5WifiNeedsLocationTimestamp() {
+    assertThrows(IllegalArgumentException.class, () -> service.process(
+        "smartcane/cane-connect-sim-01/telemetry", """
+        {"schema_version":5,"device_id":"cane-connect-sim-01","gps_valid":false,
+         "location_source":"WIFI","latitude":10.8,"longitude":106.7}
+        """));
+    verifyNoInteractions(telemetry);
+  }
+
+  @Test void adcMustBeInteger() {
+    assertThrows(IllegalArgumentException.class, () -> service.process(
+        "smartcane/cane-01/telemetry", """
+        {"device_id":"cane-01","water_adc":12.5}
+        """));
+    verifyNoInteractions(telemetry);
+  }
+
+  @Test void emptyAndLargePayloadsRejected() {
+    assertThrows(IllegalArgumentException.class, () -> service.process("smartcane/cane-01/telemetry", ""));
+    assertThrows(IllegalArgumentException.class, () -> service.process("smartcane/cane-01/telemetry", "x".repeat(16385)));
+    verifyNoInteractions(telemetry);
   }
 }
