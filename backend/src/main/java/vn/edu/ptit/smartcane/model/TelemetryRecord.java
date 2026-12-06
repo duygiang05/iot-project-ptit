@@ -1,7 +1,10 @@
 package vn.edu.ptit.smartcane.model;
 import jakarta.persistence.*;
 import java.time.Instant;
-@Entity @Table(name="telemetry", indexes={@Index(name="idx_telemetry_device_received",columnList="deviceId,receivedAt")})
+@Entity @Table(name="telemetry", indexes={
+    @Index(name="idx_telemetry_device_received",columnList="deviceId,receivedAt"),
+    @Index(name="idx_telemetry_device_boot_seq",columnList="deviceId,bootId,seq")
+})
 public class TelemetryRecord {
  @Id @GeneratedValue(strategy=GenerationType.IDENTITY) public Long id;
  @Column(nullable=false) public String deviceId;
@@ -14,6 +17,8 @@ public class TelemetryRecord {
  public Integer schemaVersion, gpsSatellites, batteryPercent;
  public Long seq, gpsFixAgeMs;
  public String bootId, locationSource, networkType, voiceState;
+ public String caneMode, ledMode;
+ public Boolean findActive, reassuranceActive;
  public Instant locationTimestamp;
  public Double gpsHdop, locationAccuracyM;
  public Boolean simulated;

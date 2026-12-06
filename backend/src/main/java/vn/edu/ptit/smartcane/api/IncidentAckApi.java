@@ -75,7 +75,9 @@ public class IncidentAckApi {
         response.put("server_stored_at", incident.receivedAt);
         response.put("caregiver_acknowledged_at", ack == null ? null : ack.acknowledgedAt);
         response.put("command_id", ack == null ? null : ack.commandId);
-        response.put("command_state", ack == null ? null : commands.findById(ack.commandId).map(c -> c.state).orElse(null));
+        var commandOpt = ack == null ? java.util.Optional.<DeviceCommandRecord>empty() : commands.findById(ack.commandId);
+        response.put("command_state", commandOpt.map(c -> c.state).orElse(null));
+        response.put("voice_status", commandOpt.map(c -> c.voiceStatus).orElse(null));
         return response;
     }
 

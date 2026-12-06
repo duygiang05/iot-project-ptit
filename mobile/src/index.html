@@ -3,42 +3,241 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b1627">
-  <title>Smart Cane Connect Pro</title>
+  <meta name="theme-color" content="#ffffff">
+  <title>Smart Cane Connect</title>
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <main>
-    <section id="login" class="card">
-      <h1>Smart Cane Connect Pro</h1>
-      <p>Đăng nhập để xem thiết bị đã được cấp quyền.</p>
-      <label>Địa chỉ API HTTPS <input id="api-url" type="url" placeholder="https://your-server.example" autocomplete="url"></label>
-      <label>Tài khoản <input id="login-name" autocomplete="username"></label>
-      <label>Mật khẩu <input id="password" type="password" autocomplete="current-password"></label>
-      <button id="login-button">Đăng nhập</button>
-      <p id="login-error" role="alert"></p>
-    </section>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-dot" id="conn-dot"></span>
+        <span class="brand-title">Smart Cane</span>
+      </div>
+      <div class="mode-switch" role="tablist" aria-label="Chế độ sử dụng">
+        <button id="mode-caregiver" class="mode-btn active" type="button">Người thân</button>
+        <button id="mode-blind" class="mode-btn" type="button">Người khiếm thị</button>
+      </div>
+    </header>
 
-    <div id="shell" hidden>
-      <header><h1>Smart Cane</h1><span id="sim-badge" class="badge" hidden>SIMULATOR</span></header>
-      <div id="global-status" role="status">Đang tải…</div>
-      <section id="overview" class="screen card">
-        <h2>Tổng quan</h2>
-        <p id="device-name">—</p>
-        <dl><dt>Kết nối</dt><dd id="online">—</dd><dt>Lần nhận dữ liệu</dt><dd id="last-seen">—</dd>
-          <dt>Mạng</dt><dd id="network">—</dd><dt>Pin</dt><dd id="battery">Chưa đo</dd>
-          <dt>Vật cản trước</dt><dd id="front-distance">—</dd><dt>Khoảng cách mặt đất</dt><dd id="down-distance">—</dd>
-          <dt>Nước</dt><dd id="water">—</dd><dt>SOS tại gậy</dt><dd id="sos-state">—</dd></dl>
-      </section>
-      <section id="map-screen" class="screen card" hidden><h2>Vị trí gậy</h2><p id="location-note">Đang tải…</p><p>Vị trí điện thoại chỉ là tham chiếu khi điện thoại ở cạnh gậy; không đánh giá vùng an toàn.</p><div id="phone-reference-controls" hidden><button id="phone-share">Chia sẻ vị trí điện thoại một lần (đang ở cạnh gậy)</button><button id="phone-revoke">Dừng chia sẻ / xóa vị trí</button><p id="phone-reference-state" role="status"></p></div><div id="map" aria-label="Bản đồ vị trí gậy"></div></section>
-      <section id="history" class="screen card" hidden><h2>Lịch sử vị trí</h2><button id="history-load">Tải 24 giờ gần đây</button><p id="history-state">Chưa tải dữ liệu.</p><ol id="history-list"></ol></section>
-      <section id="sos" class="screen card" hidden><h2>SOS và thông báo</h2><button id="incidents-load">Làm mới</button><div id="incident-list"></div><div id="incident-detail"></div></section>
-      <section id="geofence" class="screen card" hidden><h2>Vùng theo dõi</h2><p>Vùng này hỗ trợ cảnh báo, không bảo đảm an toàn di chuyển.</p><label>Vĩ độ tâm <input id="fence-lat" type="number" min="-90" max="90" step="any"></label><label>Kinh độ tâm <input id="fence-lon" type="number" min="-180" max="180" step="any"></label><label>Bán kính (m) <input id="fence-radius" type="number" min="20" max="50000"></label><label class="row"><input id="fence-enabled" type="checkbox"> Bật cảnh báo</label><p id="fence-state">Chưa cấu hình.</p><button id="fence-save">Lưu vùng</button></section>
-      <section id="settings" class="screen card" hidden><h2>Cài đặt</h2><label>Thiết bị được cấp quyền <select id="device-select"></select></label><p id="account"></p><p id="push-state">Thông báo đẩy: chưa cấu hình</p><button id="push-enable">Bật thông báo</button><label class="row"><input id="tts-enable" type="checkbox"> Điện thoại đọc cảnh báo mới (nếu có giọng tiếng Việt)</label><button id="logout-button">Đăng xuất</button><small>Phiên bản 0.1.0 · Nguyên mẫu học tập</small></section>
-      <nav aria-label="Điều hướng"><button data-screen="overview">Tổng quan</button><button data-screen="map-screen">Bản đồ</button><button data-screen="history">Lịch sử</button><button data-screen="sos">SOS</button><button data-screen="geofence">Vùng</button><button data-screen="settings">Cài đặt</button></nav>
+    <div id="alert-banner" class="alert-banner" hidden>
+      <div class="alert-banner-head">
+        <strong id="alert-title">Cảnh báo khẩn cấp</strong>
+        <span id="alert-time"></span>
+      </div>
+      <p id="alert-desc"></p>
+      <div class="alert-actions">
+        <button id="banner-reassure" class="btn btn-white" type="button">Đã thấy · Đang tới</button>
+        <button id="banner-cancel" class="btn btn-outline-white" type="button">Tắt còi</button>
+        <button id="banner-call" class="btn btn-outline-white" type="button">Gọi ngay</button>
+      </div>
     </div>
-  </main>
+
+    <!-- ================= CHẾ ĐỘ NGƯỜI KHIẾM THỊ (VOICE COMPANION) ================= -->
+    <main id="blind-view" class="blind-view" hidden>
+      <div class="blind-status-pill" id="blind-conn-text">Đang kết nối gậy…</div>
+
+      <div class="voice-stage">
+        <button id="voice-mic-btn" class="voice-mic-btn" type="button" aria-label="Chạm để nói lệnh điều khiển gậy">
+          <span class="mic-ring"></span>
+          <span class="mic-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+              <path d="M5 10a7 7 0 0 0 14 0"></path>
+              <line x1="12" y1="19" x2="12" y2="22"></line>
+              <line x1="8" y1="22" x2="16" y2="22"></line>
+            </svg>
+          </span>
+          <span id="voice-mic-label" class="mic-label">Chạm để nói</span>
+        </button>
+
+        <p id="voice-heard" class="voice-heard">Sẵn sàng nghe lệnh tiếng Việt</p>
+        <p id="voice-reply" class="voice-reply"></p>
+      </div>
+
+      <label class="handsfree-row">
+        <input id="handsfree-toggle" type="checkbox">
+        <span>Tự động nghe liên tục (rảnh tay)</span>
+      </label>
+
+      <div class="blind-grid">
+        <button id="blind-find" class="blind-tile" type="button">Tìm gậy</button>
+        <button id="blind-silent" class="blind-tile" type="button">Chỉ rung</button>
+        <button id="blind-led" class="blind-tile" type="button">Bật đèn</button>
+        <button id="blind-sos" class="blind-tile danger" type="button">SOS Khẩn cấp</button>
+      </div>
+    </main>
+
+    <!-- ================= CHẾ ĐỘ NGƯỜI THÂN (4 TAB TỐI GIẢN) ================= -->
+    <main id="caregiver-view" class="caregiver-view">
+      <!-- TAB 1: ĐIỀU KHIỂN & TỔNG QUAN -->
+      <section id="tab-control" class="tab-panel">
+        <div class="card status-card">
+          <div class="row-between">
+            <div>
+              <div class="label-sm">Trạng thái thiết bị</div>
+              <div class="status-main" id="cg-online">Chưa kết nối</div>
+            </div>
+            <span class="pill" id="cg-mode-badge">Ngoài đường</span>
+          </div>
+          <div class="sensor-grid">
+            <div class="sensor-item" id="card-front">
+              <span class="sensor-label">Vật cản trước</span>
+              <strong class="sensor-val" id="val-front">—</strong>
+            </div>
+            <div class="sensor-item" id="card-down">
+              <span class="sensor-label">Mép bậc / Hố</span>
+              <strong class="sensor-val" id="val-down">—</strong>
+            </div>
+            <div class="sensor-item" id="card-water">
+              <span class="sensor-label">Mặt đường</span>
+              <strong class="sensor-val" id="val-water">Khô ráo</strong>
+            </div>
+            <div class="sensor-item" id="card-tilt">
+              <span class="sensor-label">Góc nghiêng</span>
+              <strong class="sensor-val" id="val-tilt">—</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <button id="btn-find-cane" class="btn btn-primary btn-lg btn-block" type="button">
+            Tìm gậy (Kêu còi &amp; Nháy đèn)
+          </button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Chế độ di chuyển</div>
+          <div class="mode-cards">
+            <button class="mode-card" data-cane-mode="INDOOR" type="button">
+              <strong>Trong nhà</strong>
+              <span>30 cm · Êm</span>
+            </button>
+            <button class="mode-card active" data-cane-mode="OUTDOOR" type="button">
+              <strong>Ngoài đường</strong>
+              <span>70 cm · Đầy đủ</span>
+            </button>
+            <button class="mode-card" data-cane-mode="SILENT" type="button">
+              <strong>Yên tĩnh</strong>
+              <span>Chỉ rung</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Đèn định vị trên gậy</div>
+          <div class="segment-group">
+            <button class="seg-btn active" data-led-mode="AUTO" type="button">Tự động</button>
+            <button class="seg-btn" data-led-mode="ON" type="button">Bật đèn</button>
+            <button class="seg-btn" data-led-mode="OFF" type="button">Tắt đèn</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: BẢN ĐỒ & VÙNG AN TOÀN -->
+      <section id="tab-map" class="tab-panel" hidden>
+        <div class="card map-card">
+          <div class="row-between map-head">
+            <strong id="map-loc-label">Đang chờ tín hiệu vị trí</strong>
+            <span class="pill" id="fence-status-pill">Chưa bật</span>
+          </div>
+          <div id="map" class="map-box" aria-label="Bản đồ vị trí gậy"></div>
+          <div class="map-actions">
+            <button id="btn-path-toggle" class="btn btn-soft" type="button">Lộ trình 24h</button>
+            <button id="btn-open-maps" class="btn btn-soft" type="button">Chỉ đường</button>
+            <button id="btn-map-call" class="btn btn-soft" type="button">Gọi điện</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <div class="card-title" style="margin:0">Vùng an toàn</div>
+            <label class="switch-inline">
+              <input id="fence-enabled" type="checkbox">
+              <span>Bật cảnh báo</span>
+            </label>
+          </div>
+          <p class="hint-text">Chạm lên bản đồ để chọn tâm vùng an toàn.</p>
+          <div class="slider-row">
+            <span>Bán kính</span>
+            <strong id="fence-radius-val">200 m</strong>
+          </div>
+          <input id="fence-radius" type="range" min="50" max="1000" step="25" value="200">
+          <div class="btn-row">
+            <button id="btn-fence-here" class="btn btn-soft" type="button">Lấy vị trí hiện tại</button>
+            <button id="btn-fence-save" class="btn btn-primary" type="button">Lưu vùng</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: SOS & CỨU HỘ 2 CHIỀU -->
+      <section id="tab-sos" class="tab-panel" hidden>
+        <div class="card">
+          <div class="card-title">Cứu hộ khẩn cấp 2 chiều</div>
+          <div class="btn-stack">
+            <button id="btn-reassure" class="btn btn-success btn-lg btn-block" type="button">
+              Đã thấy SOS · Gửi tín hiệu trấn an
+            </button>
+            <div class="btn-row">
+              <button id="btn-cancel-sos" class="btn btn-soft" type="button">Tắt còi trên gậy</button>
+              <button id="btn-sos-call" class="btn btn-danger" type="button">Gọi khẩn cấp</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <div class="card-title" style="margin:0">Sự cố gần đây</div>
+            <button id="btn-refresh-sos" class="btn-link" type="button">Làm mới</button>
+          </div>
+          <div id="incident-list" class="incident-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: CÀI ĐẶT -->
+      <section id="tab-settings" class="tab-panel" hidden>
+        <div class="card">
+          <div class="card-title">Kết nối hệ thống</div>
+          <label class="field">
+            <span>Địa chỉ máy chủ</span>
+            <input id="cfg-server" type="url" placeholder="http://192.168.1.100:8081" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Mã gậy</span>
+            <input id="cfg-device" type="text" placeholder="cane-01" autocomplete="off">
+          </label>
+          <label class="field">
+            <span>Số điện thoại khẩn cấp</span>
+            <input id="cfg-phone" type="tel" placeholder="0912345678" autocomplete="tel">
+          </label>
+          <button id="btn-save-cfg" class="btn btn-primary btn-block" type="button">Lưu &amp; Kết nối</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Âm thanh &amp; Cảnh báo</div>
+          <label class="toggle-row">
+            <span>Đọc cảnh báo tiếng Việt</span>
+            <input id="cfg-tts" type="checkbox" checked>
+          </label>
+          <label class="toggle-row">
+            <span>Chuông &amp; rung khi có SOS</span>
+            <input id="cfg-alarm" type="checkbox" checked>
+          </label>
+        </div>
+      </section>
+
+      <nav class="bottom-nav" aria-label="Điều hướng chính">
+        <button class="nav-btn active" data-tab="tab-control" type="button">Điều khiển</button>
+        <button class="nav-btn" data-tab="tab-map" type="button">Bản đồ</button>
+        <button class="nav-btn" data-tab="tab-sos" type="button">SOS</button>
+        <button class="nav-btn" data-tab="tab-settings" type="button">Cài đặt</button>
+      </nav>
+    </main>
+
+    <div id="toast" class="toast" hidden></div>
+  </div>
+
   <script src="./vendor/leaflet/leaflet.js"></script>
   <script src="./shared-data.js"></script>
   <script src="./app.js"></script>

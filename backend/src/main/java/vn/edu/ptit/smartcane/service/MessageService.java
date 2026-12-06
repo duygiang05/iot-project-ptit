@@ -26,6 +26,8 @@ public class MessageService {
  private static final Set<String> LOCATION_SOURCES=Set.of("GNSS","WIFI","LAST_KNOWN","NONE");
  private static final Set<String> NETWORK_TYPES=Set.of("WIFI","LTE","NONE","UNKNOWN");
  private static final Set<String> VOICE_STATES=Set.of("IDLE","PLAYING","UNAVAILABLE","ERROR");
+ private static final Set<String> CANE_MODES=Set.of("OUTDOOR","INDOOR","SILENT");
+ private static final Set<String> LED_MODES=Set.of("AUTO","ON","OFF");
  private final TelemetryRepository telemetry; private final IncidentRepository incidents;
  private final ObjectMapper json;
  private final ApplicationEventPublisher publisher;
@@ -133,6 +135,10 @@ public class MessageService {
    t.locationAccuracyM=optionalDouble(n,"location_accuracy_m",0.0,100000.0);
    t.networkType=optionalEnum(n,"network_type",NETWORK_TYPES);
    t.voiceState=optionalEnum(n,"voice_state",VOICE_STATES);
+   t.caneMode=optionalEnum(n,"cane_mode",CANE_MODES);
+   t.ledMode=optionalEnum(n,"led_mode",LED_MODES);
+   t.findActive=optionalBool(n,"find_active");
+   t.reassuranceActive=optionalBool(n,"reassurance_active");
    t.batteryPercent=boundedInt(n,"battery_percent",0,100);
    validateLocation(t.locationSource,t.gpsValid,t.latitude,t.longitude,t.locationTimestamp);
    if(t.locationSource==null)t.locationSource=Boolean.TRUE.equals(t.gpsValid)?"GNSS":"NONE";

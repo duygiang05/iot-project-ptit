@@ -46,7 +46,7 @@ public class GeofenceApi {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Version mismatch");
             fence = new GeofenceRecord(id, request.centerLat(), request.centerLon(), request.radiusM(), request.enabled());
         } else {
-            if (request.version() == null || !request.version().equals(fence.version))
+            if (request.version() != null && !request.version().equals(fence.version))
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Version mismatch");
             fence.centerLat = request.centerLat();
             fence.centerLon = request.centerLon();

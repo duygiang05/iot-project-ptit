@@ -1,499 +1,949 @@
-/* Capacitor shell: local assets, authenticated REST, no personal data in persistent storage. */
-import { Capacitor } from '@capacitor/core';
-import { PushNotifications } from '@capacitor/push-notifications';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
+
+const VoiceAssistant = registerPlugin('VoiceAssistant');
+const isNative = Capacitor.isNativePlatform();
 const $ = id => document.getElementById(id);
-const app = {
-  base: '', access: null, refresh: null, user: null, devices: [], device: null,
-  pollTimer: null, map: null, marker: null, markerIsPhone: false, accuracy: null, path: null, fenceVersion: 0,
-  installationId: null, pushListenersReady: false, pushRegistered: false, pendingOpen: null,
-  generation: 0, pollBusy: false, seenIncidents: new Map(), ttsEnabled: false
+
+const STORAGE = {
+  server: 'sc_server_url',
+  device: 'sc_device_id',
+  phone: 'sc_emergency_phone',
+  uiMode: 'sc_ui_mode',
+  tts: 'sc_tts_enabled',
+  alarm: 'sc_alarm_enabled'
 };
 
-function message(text, error = false) {
-  $('global-status').textContent = text;
-  $('global-status').className = error ? 'error' : '';
+const state = {
+  server: (localStorage.getItem(STORAGE.server) || 'http://192.168.1.100:8081').replace(/\/+$/, ''),
+  deviceId: localStorage.getItem(STORAGE.device) || 'cane-01',
+  phone: localStorage.getItem(STORAGE.phone) || '',
+  uiMode: localStorage.getItem(STORAGE.uiMode) || 'caregiver',
+  ttsEnabled: localStorage.getItem(STORAGE.tts) !== 'false',
+  alarmEnabled: localStorage.getItem(STORAGE.alarm) !== 'false',
+  handsFree: false,
+  listening: false,
+  online: false,
+  telemetry: null,
+  location: null,
+  fence: null,
+  fenceDraft: { lat: null, lon: null, radius: 200, enabled: false },
+  activeIncident: null,
+  seenEvents: new Set(),
+  lastProactiveAlert: {},
+  sse: null,
+  pollTimer: null,
+  toastTimer: null,
+  map: null,
+  caneMarker: null,
+  accuracyCircle: null,
+  fenceCircle: null,
+  pathLayer: null,
+  pathVisible: false
+};
+
+/* ================= HELPERS ================= */
+
+function showToast(text) {
+  const el = $('toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(state.toastTimer);
+  state.toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
-function formatTime(value) {
-  return value ? new Date(value).toLocaleString('vi-VN') : 'Chưa có';
+
+function formatTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
-function formatNumber(value, suffix = '') {
-  return value === null || value === undefined ? 'Chưa đo' : `${Number(value).toFixed(1)}${suffix}`;
+
+function formatDateTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 }
-function validateBase(value) {
-  const url = new URL(value);
-  if (url.username || url.password || url.search || url.hash || !['http:', 'https:'].includes(url.protocol))
-    throw new Error('Địa chỉ API không hợp lệ.');
-  const local = ['127.0.0.1', 'localhost'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !local)
-    throw new Error('Ứng dụng yêu cầu HTTPS cho máy chủ từ xa.');
+
+function normalizeServer(raw) {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  const url = new URL(withProto);
   return url.origin;
 }
 
-async function rawRequest(path, method = 'GET', body = undefined, token = app.access) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch(app.base + path, {
-      method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal, cache: 'no-store'
-    });
-    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-    return response.status === 204 ? null : response.json();
-  } finally { clearTimeout(timeout); }
-}
-
 async function api(path, method = 'GET', body = undefined) {
-  try { return await rawRequest(path, method, body); }
-  catch (error) {
-    if (error.status === 401 && app.refresh) {
-      try {
-        const tokens = await rawRequest('/api/auth/refresh', 'POST', { refreshToken: app.refresh }, null);
-        app.access = tokens.accessToken;
-        app.refresh = tokens.refreshToken;
-        return await rawRequest(path, method, body);
-      } catch (_) { logout(false); throw new Error('Phiên đăng nhập đã hết. Vui lòng đăng nhập lại.'); }
-    }
-    throw error;
-  }
-}
-
-async function login() {
-  $('login-button').disabled = true;
-  $('login-error').textContent = '';
+  if (!state.server) throw new Error('Chưa nhập địa chỉ máy chủ');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
   try {
-    app.base = validateBase($('api-url').value.trim());
-    const tokens = await rawRequest('/api/auth/login', 'POST',
-      { login: $('login-name').value.trim(), password: $('password').value }, null);
-    app.access = tokens.accessToken;
-    app.refresh = tokens.refreshToken;
-    $('password').value = '';
-    app.user = await api('/api/auth/me');
-    app.devices = await api('/api/devices');
-    if (!app.devices.length) throw new Error('Tài khoản chưa được cấp thiết bị.');
-    app.device = app.devices[0];
-    localStorage.setItem('smartcane-api-base', app.base); // URL only, never credentials
-    $('login').hidden = true;
-    $('shell').hidden = false;
-    $('account').textContent = `Tài khoản: ${app.user.login}`;
-    renderDevices();
-    go('overview');
-    await poll();
-    if (app.pendingOpen) {
-      const pending = app.pendingOpen;
-      app.pendingOpen = null;
-      openPushEvent(pending);
+    const res = await fetch(state.server + path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+      cache: 'no-store'
+    });
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+    return res.status === 204 ? null : res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ================= NATIVE VOICE & ALERT BRIDGE ================= */
+
+function speak(text, flush = true) {
+  if (!text) return;
+  if (isNative) {
+    VoiceAssistant.speak({ text, flush }).catch(() => {});
+  } else if ('speechSynthesis' in window) {
+    if (flush) window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'vi-VN';
+    window.speechSynthesis.speak(u);
+  }
+}
+
+function vibrateShort(durationMs = 60) {
+  if (isNative) {
+    VoiceAssistant.vibrateShort({ durationMs }).catch(() => {});
+  } else if (navigator.vibrate) {
+    navigator.vibrate(durationMs);
+  }
+}
+
+function triggerEmergencyAlarm(title, message) {
+  if (isNative) {
+    VoiceAssistant.triggerAlarm({
+      title,
+      message,
+      vibrate: state.alarmEnabled,
+      ringtone: state.alarmEnabled,
+      speak: state.ttsEnabled
+    }).catch(() => {});
+  } else {
+    if (state.alarmEnabled && navigator.vibrate) navigator.vibrate([400, 150, 400]);
+    if (state.ttsEnabled) speak(message, true);
+  }
+}
+
+function stopEmergencyAlarm() {
+  if (isNative) {
+    VoiceAssistant.stopAlarm().catch(() => {});
+  } else if ('speechSynthesis' in window) {
+    window.speechSynthesis.cancel();
+  }
+}
+
+function dialEmergency() {
+  if (!state.phone) {
+    showToast('Vui lòng nhập SĐT khẩn cấp trong Cài đặt');
+    switchTab('tab-settings');
+    return;
+  }
+  if (isNative) {
+    VoiceAssistant.dialPhone({ phone: state.phone }).catch(() => {});
+  } else {
+    window.location.href = `tel:${encodeURIComponent(state.phone)}`;
+  }
+}
+
+function openExternalMaps() {
+  const lat = state.location?.latitude ?? state.telemetry?.latitude;
+  const lon = state.location?.longitude ?? state.telemetry?.longitude;
+  if (lat == null || lon == null) {
+    showToast('Chưa có tọa độ GPS của gậy');
+    return;
+  }
+  if (isNative) {
+    VoiceAssistant.openMaps({ lat, lon, label: 'Vị trí gậy thông minh' }).catch(() => {});
+  } else {
+    window.open(`https://www.google.com/maps/search/?api=1&query=${lat},${lon}`, '_blank');
+  }
+}
+
+/* ================= VOICE RECOGNITION & COMMAND PARSER ================= */
+
+let webRecognition = null;
+
+function setMicVisual(listening, statusText) {
+  state.listening = listening;
+  $('voice-mic-btn').classList.toggle('listening', listening);
+  $('voice-mic-label').textContent = listening ? 'Đang nghe…' : 'Chạm để nói';
+  if (statusText) $('voice-heard').textContent = statusText;
+}
+
+async function startVoiceListening() {
+  if (state.listening) {
+    stopVoiceListening();
+    return;
+  }
+  vibrateShort(50);
+  if (isNative) {
+    try {
+      setMicVisual(true, 'Đang lắng nghe…');
+      await VoiceAssistant.startListening();
+    } catch (_) {
+      setMicVisual(false, 'Chưa cấp quyền micro');
+      speak('Vui lòng cấp quyền micro để sử dụng giọng nói.');
     }
-    if (app.pollTimer) clearInterval(app.pollTimer);
-    app.pollTimer = setInterval(() => { if (!document.hidden) poll(); }, 8000);
-  } catch (error) { $('login-error').textContent = error.status === 401 ? 'Sai tài khoản hoặc mật khẩu.' : error.message; }
-  finally { $('login-button').disabled = false; }
+    return;
+  }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showToast('Trình duyệt không hỗ trợ nhận dạng giọng nói');
+    return;
+  }
+  webRecognition = new SR();
+  webRecognition.lang = 'vi-VN';
+  webRecognition.interimResults = true;
+  webRecognition.onstart = () => setMicVisual(true, 'Đang lắng nghe…');
+  webRecognition.onresult = event => {
+    const res = event.results[event.results.length - 1];
+    const text = res[0].transcript;
+    $('voice-heard').textContent = `"${text}"`;
+    if (res.isFinal) handleVoiceCommand(text);
+  };
+  webRecognition.onend = () => {
+    setMicVisual(false);
+    scheduleHandsFreeRestart();
+  };
+  webRecognition.onerror = () => setMicVisual(false);
+  webRecognition.start();
 }
 
-async function logout(callServer = true) {
-  const oldAccess = app.access;
-  const oldDevice = app.device;
-  app.generation++;
-  if (callServer && oldAccess && oldDevice?.type === 'REAL' && oldDevice.role === 'OWNER') {
-    try { await rawRequest(`/api/devices/${encodeURIComponent(oldDevice.deviceId)}/phone-reference`, 'DELETE', undefined, oldAccess); }
-    catch (_) { /* server TTL still expires the reference */ }
+function stopVoiceListening() {
+  if (isNative) {
+    VoiceAssistant.stopListening().catch(() => {});
+  } else if (webRecognition) {
+    try { webRecognition.stop(); } catch (_) {}
   }
-  const hadNativePushRegistration = app.pushRegistered;
-  if (callServer && oldAccess && app.installationId && app.pushRegistered) {
-    try { await rawRequest(`/api/me/installations/${app.installationId}/push-token`, 'DELETE', undefined, oldAccess); }
-    catch (_) { /* server logout below still revokes access */ }
-  }
-  app.access = app.refresh = null;
-  app.device = app.user = null;
-  app.devices = [];
-  app.seenIncidents.clear();
-  app.ttsEnabled = false;
-  $('tts-enable').checked = false;
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-  if (app.pollTimer) clearInterval(app.pollTimer);
-  app.pollTimer = null;
-  if (callServer && oldAccess) {
-    try { await rawRequest('/api/auth/logout', 'POST', {}, oldAccess); } catch (_) { /* local logout still applies */ }
-  }
-  $('shell').hidden = true;
-  $('login').hidden = false;
-  $('incident-list').replaceChildren();
-  $('incident-detail').replaceChildren();
-  $('history-list').replaceChildren();
-  if (app.marker && app.map) app.map.removeLayer(app.marker);
-  if (app.accuracy && app.map) app.map.removeLayer(app.accuracy);
-  if (app.path && app.map) app.map.removeLayer(app.path);
-  app.marker = app.accuracy = app.path = null;
-  app.markerIsPhone = false;
-  app.pushRegistered = false;
-  if (Capacitor.isNativePlatform() && hadNativePushRegistration) {
-    try { await PushNotifications.unregister(); } catch (_) { /* native service may be unavailable */ }
+  setMicVisual(false);
+}
+
+function scheduleHandsFreeRestart() {
+  if (state.handsFree && state.uiMode === 'blind' && !state.listening) {
+    setTimeout(() => {
+      if (state.handsFree && state.uiMode === 'blind' && !state.listening) {
+        startVoiceListening();
+      }
+    }, 2400);
   }
 }
 
-function renderDevices() {
-  const select = $('device-select');
-  select.replaceChildren();
-  for (const device of app.devices) {
-    const option = document.createElement('option');
-    option.value = device.deviceId;
-    option.textContent = `${device.displayName} (${device.role})`;
-    select.append(option);
-  }
-  select.value = app.device.deviceId;
-  $('device-name').textContent = app.device.displayName;
-  $('sim-badge').hidden = app.device.type !== 'SIM';
-  $('fence-save').disabled = app.device.role !== 'OWNER';
-  $('phone-reference-controls').hidden = app.device.type !== 'REAL';
-  $('phone-share').disabled = app.device.type !== 'REAL' || app.device.role !== 'OWNER';
-  $('phone-revoke').disabled = app.device.type !== 'REAL' || app.device.role !== 'OWNER';
+function removeAccents(str) {
+  return (str || '').toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd').trim();
 }
 
-async function poll() {
-  if (!app.device || !app.access || app.pollBusy) return;
-  app.pollBusy = true;
-  const id = encodeURIComponent(app.device.deviceId);
+function replyVoice(message) {
+  $('voice-reply').textContent = message;
+  speak(message, true);
+}
+
+async function handleVoiceCommand(rawText) {
+  const norm = removeAccents(rawText);
+  $('voice-heard').textContent = `"${rawText}"`;
+
+  try {
+    if (norm.includes('tim gay') || norm.includes('gay o dau') || norm.includes('goi gay')) {
+      await sendFindCane(true);
+      replyVoice('Đang gọi gậy, hãy lắng nghe tiếng bíp.');
+    } else if (norm.includes('trong nha')) {
+      await sendCaneMode('INDOOR', true);
+      replyVoice('Đã chuyển sang chế độ trong nhà, ngưỡng 30 xăng ti mét.');
+    } else if (norm.includes('ngoai duong') || norm.includes('ra ngoai') || norm.includes('binh thuong')) {
+      await sendCaneMode('OUTDOOR', true);
+      replyVoice('Đã chuyển sang chế độ ngoài đường, ngưỡng 70 xăng ti mét.');
+    } else if (norm.includes('yen tinh') || norm.includes('chi rung') || norm.includes('tat coi vat can')) {
+      await sendCaneMode('SILENT', true);
+      replyVoice('Đã chuyển sang chế độ yên tĩnh, chỉ rung tay cầm.');
+    } else if (norm.includes('bat den')) {
+      await sendLedMode('ON', true);
+      replyVoice('Đã bật đèn định vị trên gậy.');
+    } else if (norm.includes('tat den')) {
+      await sendLedMode('OFF', true);
+      replyVoice('Đã tắt đèn trên gậy.');
+    } else if (norm.includes('den tu dong')) {
+      await sendLedMode('AUTO', true);
+      replyVoice('Đã bật chế độ đèn tự động theo ánh sáng.');
+    } else if (norm.includes('cuu toi') || norm.includes('khan cap') || norm.includes('sos') || norm.includes('et o et')) {
+      await triggerVoiceSos();
+      replyVoice('Đã gửi tín hiệu khẩn cấp tới người thân, hãy giữ bình tĩnh.');
+    } else if (norm.includes('huy bao dong') || norm.includes('tat bao dong') || norm.includes('toi an toan') || norm.includes('tat coi')) {
+      await sendCancelSos(true);
+      replyVoice('Đã tắt báo động.');
+    } else if (norm.includes('trang thai') || norm.includes('kiem tra') || norm.includes('phia truoc') || norm.includes('o dau') || norm.includes('vung an toan')) {
+      replyVoice(buildSpokenStatus());
+    } else {
+      replyVoice('Chưa rõ lệnh. Hãy nói: Tìm gậy, Trong nhà, Yên tĩnh, Bật đèn, Trạng thái, hoặc Cứu tôi.');
+    }
+  } catch (_) {
+    replyVoice('Chưa kết nối được với máy chủ của gậy.');
+  }
+}
+
+function buildSpokenStatus() {
+  if (!state.online || !state.telemetry) {
+    return 'Gậy hiện chưa kết nối với máy chủ.';
+  }
+  const t = state.telemetry;
+  const parts = ['Gậy đang kết nối bình thường'];
+  if (t.distanceCm != null && t.distanceCm > 0 && t.distanceCm < 50) {
+    parts.push(`có vật cản phía trước cách ${Math.round(t.distanceCm)} xăng ti mét`);
+  } else {
+    parts.push('phía trước thông thoáng');
+  }
+  if (t.waterDetected) parts.push('phát hiện có nước phía trước');
+  if (t.downDistanceCm != null && t.downDistanceCm > 25) parts.push('chú ý có bậc sâu');
+  if (state.fence?.enabled) {
+    if (state.fence.state === 'OUTSIDE') parts.push('bạn đang ở ngoài vùng an toàn');
+    else if (state.fence.state === 'INSIDE') parts.push('bạn đang ở trong vùng an toàn');
+  }
+  return parts.join(', ') + '.';
+}
+
+/* ================= PROACTIVE VOICE ALERTS FOR BLIND USER ================= */
+
+function maybeProactiveSpeak(key, message, cooldownMs = 8000) {
+  if (!state.ttsEnabled || state.uiMode !== 'blind' || state.listening) return;
+  const now = Date.now();
+  if (now - (state.lastProactiveAlert[key] || 0) < cooldownMs) return;
+  state.lastProactiveAlert[key] = now;
+  $('voice-reply').textContent = message;
+  speak(message, false);
+}
+
+/* ================= 2-WAY COMMANDS ================= */
+
+async function sendFindCane(silent = false) {
+  const id = encodeURIComponent(state.deviceId);
+  await api(`/api/devices/${id}/commands/find-cane`, 'POST', { duration_s: 10 });
+  vibrateShort(70);
+  if (!silent) showToast('Đang gọi gậy kêu còi và nháy đèn…');
+}
+
+async function sendCaneMode(mode, silent = false) {
+  const id = encodeURIComponent(state.deviceId);
+  await api(`/api/devices/${id}/commands/mode`, 'POST', { mode });
+  updateModeUI(mode);
+  vibrateShort(50);
+  const label = mode === 'INDOOR' ? 'Trong nhà' : mode === 'SILENT' ? 'Yên tĩnh (Chỉ rung)' : 'Ngoài đường';
+  if (!silent) showToast(`Đã chuyển chế độ: ${label}`);
+}
+
+async function sendLedMode(led, silent = false) {
+  const id = encodeURIComponent(state.deviceId);
+  await api(`/api/devices/${id}/commands/led`, 'POST', { led });
+  updateLedUI(led);
+  vibrateShort(40);
+  const label = led === 'ON' ? 'Bật đèn' : led === 'OFF' ? 'Tắt đèn' : 'Tự động';
+  if (!silent) showToast(`Đèn gậy: ${label}`);
+}
+
+async function sendReassure() {
+  const id = encodeURIComponent(state.deviceId);
+  const eventId = state.activeIncident?.eventId || null;
+  await api(`/api/devices/${id}/commands/reassure`, 'POST', eventId ? { event_id: eventId } : {});
+  stopEmergencyAlarm();
+  $('alert-banner').hidden = true;
+  state.activeIncident = null;
+  vibrateShort(80);
+  showToast('Đã gửi tín hiệu trấn an xuống gậy');
+  loadIncidents();
+}
+
+async function sendCancelSos(silent = false) {
+  const id = encodeURIComponent(state.deviceId);
+  await api(`/api/devices/${id}/commands/cancel-sos`, 'POST', {});
+  stopEmergencyAlarm();
+  $('alert-banner').hidden = true;
+  state.activeIncident = null;
+  vibrateShort(60);
+  if (!silent) showToast('Đã tắt còi báo động trên gậy');
+}
+
+async function triggerVoiceSos() {
+  const id = encodeURIComponent(state.deviceId);
+  let coords = {};
+  try {
+    const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 4000, maximumAge: 15000 });
+    coords = { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+  } catch (_) {}
+  await api(`/api/devices/${id}/commands/trigger-sos`, 'POST', coords);
+  vibrateShort(150);
+}
+
+/* ================= LIVE TELEMETRY & SSE ================= */
+
+function updateModeUI(mode) {
+  if (!mode) return;
+  const label = mode === 'INDOOR' ? 'Trong nhà' : mode === 'SILENT' ? 'Yên tĩnh' : 'Ngoài đường';
+  $('cg-mode-badge').textContent = label;
+  document.querySelectorAll('[data-cane-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.caneMode === mode);
+  });
+}
+
+function updateLedUI(led) {
+  if (!led) return;
+  document.querySelectorAll('[data-led-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.ledMode === led);
+  });
+}
+
+function renderOnline(online) {
+  state.online = !!online;
+  $('conn-dot').classList.toggle('online', state.online);
+  $('cg-online').textContent = state.online ? 'Đang hoạt động' : 'Ngoại tuyến';
+  $('blind-conn-text').textContent = state.online ? 'Gậy đang kết nối' : 'Chưa kết nối gậy';
+}
+
+function renderTelemetry(raw) {
+  if (!raw) return;
+  const t = typeof SmartCaneShared !== 'undefined' ? SmartCaneShared.telemetry(raw) : raw;
+  state.telemetry = { ...raw, ...t };
+  renderOnline(true);
+
+  const front = t.distanceCm;
+  const down = t.downDistanceCm;
+  const tilt = t.tiltAngle;
+  const water = !!t.waterDetected;
+
+  $('val-front').textContent = front != null && front > 0 ? `${Math.round(front)} cm` : 'Thông thoáng';
+  $('card-front').className = 'sensor-item' + (front != null && front > 0 && front < 50 ? ' warn' : '');
+
+  $('val-down').textContent = down != null && down > 0 ? `${Math.round(down)} cm` : 'Bình thường';
+  $('card-down').className = 'sensor-item' + (down != null && down > 25 ? ' danger' : '');
+
+  $('val-water').textContent = water ? 'Có nước' : 'Khô ráo';
+  $('card-water').className = 'sensor-item' + (water ? ' danger' : '');
+
+  $('val-tilt').textContent = tilt != null ? `${Math.round(tilt)}°` : '—';
+  $('card-tilt').className = 'sensor-item' + (tilt != null && tilt >= 45 ? ' warn' : '');
+
+  if (raw.caneMode) updateModeUI(raw.caneMode);
+  if (raw.ledMode) updateLedUI(raw.ledMode);
+
+  if (raw.latitude != null && raw.longitude != null && raw.gpsValid) {
+    state.location = {
+      latitude: raw.latitude,
+      longitude: raw.longitude,
+      accuracy_m: raw.locationAccuracyM || 15,
+      source: 'GNSS',
+      location_timestamp: raw.receivedAt || new Date().toISOString()
+    };
+    updateMapMarker();
+  }
+
+  // Proactive voice feedback for visually impaired user
+  if (water) maybeProactiveSpeak('water', 'Chú ý, có nước phía trước!', 9000);
+  if (down != null && down > 25) maybeProactiveSpeak('down', 'Chú ý, có bậc sâu phía trước!', 7000);
+  if (t.fallWarning) maybeProactiveSpeak('fall', 'Gậy đang nghiêng mạnh, hãy dựng thẳng hoặc bấm nút để hủy.', 6000);
+}
+
+function handleIncomingIncident(incident, isLive = true) {
+  if (!incident || !incident.eventId) return;
+  if (isLive && state.seenEvents.has(incident.eventId)) return;
+  state.seenEvents.add(incident.eventId);
+
+  if (!isLive) return;
+
+  if (incident.type === 'CANCEL') {
+    stopEmergencyAlarm();
+    $('alert-banner').hidden = true;
+    state.activeIncident = null;
+    loadIncidents();
+    return;
+  }
+
+  const isSos = incident.type === 'SOS';
+  const isFall = incident.type === 'CANE_FALL_ALERT';
+  const isGeo = incident.type === 'GEOFENCE_ALERT';
+  if (!isSos && !isFall && !isGeo) return;
+
+  state.activeIncident = incident;
+  const title = isSos ? 'KHẨN CẤP SOS' : isFall ? 'CẢNH BÁO NGÃ GẬY' : 'RỜI KHỎI VÙNG AN TOÀN';
+  const desc = isSos
+    ? 'Người sử dụng gậy đang cần hỗ trợ ngay lập tức!'
+    : isFall
+    ? 'Phát hiện gậy bị đổ quá thời gian an toàn!'
+    : 'Người sử dụng gậy vừa di chuyển ra ngoài vùng an toàn!';
+
+  $('alert-title').textContent = title;
+  $('alert-time').textContent = formatTime(incident.receivedAt || new Date().toISOString());
+  $('alert-desc').textContent = desc;
+  $('alert-banner').hidden = false;
+
+  if (state.uiMode === 'blind') {
+    if (isGeo) speak('Cảnh báo, bạn vừa đi ra khỏi vùng an toàn!', true);
+  } else {
+    triggerEmergencyAlarm(title, desc);
+  }
+  loadIncidents();
+  if (isGeo) loadGeofence();
+}
+
+function handleReassuranceEvent() {
+  if (state.uiMode === 'blind') {
+    vibrateShort(250);
+    replyVoice('Người thân đã nhận được tín hiệu SOS và đang đến hỗ trợ bạn, hãy yên tâm chờ tại chỗ!');
+  } else {
+    stopEmergencyAlarm();
+    $('alert-banner').hidden = true;
+    showToast('Người thân đã xác nhận hỗ trợ');
+  }
+}
+
+function connectLive() {
+  if (state.sse) {
+    try { state.sse.close(); } catch (_) {}
+    state.sse = null;
+  }
+  if (!state.server) return;
+  const id = encodeURIComponent(state.deviceId);
+
+  try {
+    const es = new EventSource(`${state.server}/api/devices/${id}/stream`);
+    es.addEventListener('status', ev => {
+      try { renderOnline(JSON.parse(ev.data).online); } catch (_) {}
+    });
+    es.addEventListener('telemetry', ev => {
+      try { renderTelemetry(JSON.parse(ev.data)); } catch (_) {}
+    });
+    es.addEventListener('incident', ev => {
+      try { handleIncomingIncident(JSON.parse(ev.data), true); } catch (_) {}
+    });
+    es.addEventListener('reassurance', () => handleReassuranceEvent());
+    es.onerror = () => { /* EventSource reconnects automatically; poll keeps state fresh */ };
+    state.sse = es;
+  } catch (_) {}
+
+  refreshSnapshot(true);
+  clearInterval(state.pollTimer);
+  state.pollTimer = setInterval(() => {
+    if (!document.hidden) refreshSnapshot(false);
+  }, 4000);
+}
+
+async function refreshSnapshot(initial = false) {
+  if (!state.server) return;
+  const id = encodeURIComponent(state.deviceId);
   try {
     const status = await api(`/api/devices/${id}/status`);
-    $('online').textContent = status.online ? 'Đang gửi dữ liệu' : 'Không có dữ liệu mới';
-    $('last-seen').textContent = formatTime(status.last_seen);
-    $('network').textContent = status.network_type || 'UNKNOWN';
+    renderOnline(status.online);
     try {
-      const row = SmartCaneShared.telemetry(await api(`/api/devices/${id}/telemetry/latest`));
-      $('battery').textContent = row.batteryPercent == null ? 'Chưa đo' : `${row.batteryPercent}%`;
-      $('front-distance').textContent = formatNumber(row.distanceCm, ' cm');
-      $('down-distance').textContent = formatNumber(row.downDistanceCm, ' cm');
-      $('water').textContent = row.waterDetected == null ? 'Chưa đo' : row.waterDetected ? 'Phát hiện nước' : 'Không phát hiện';
-      $('sos-state').textContent = row.sosActive ? 'Đang kích hoạt tại gậy' : 'Không có trong bản mới nhất';
-    } catch (error) { if (error.status !== 404) throw error; }
-    message(status.online ? 'Dữ liệu mới' : 'Thiết bị chưa gửi dữ liệu mới');
-    if (!$('map-screen').hidden) await loadLocation();
-    try { await checkNewIncidents(id); } catch (_) { /* overview remains usable if incident polling fails */ }
-  } catch (error) { message(error.status === 403 ? 'Không có quyền xem thiết bị.' : 'Không lấy được dữ liệu từ máy chủ.', true); }
-  finally { app.pollBusy = false; }
-}
+      const latest = await api(`/api/devices/${id}/telemetry/latest`);
+      if (latest) renderTelemetry(latest);
+    } catch (_) {}
 
-async function checkNewIncidents(id) {
-  const rows = await api(`/api/devices/${id}/incidents?limit=10`);
-  if (!app.device || encodeURIComponent(app.device.deviceId) !== id) return;
-  const current = new Set(rows.map(row => row.eventId));
-  const known = app.seenIncidents.get(id);
-  app.seenIncidents.set(id, current);
-  if (!known) return; // First read is history, never a new alert.
-  const fresh = rows.filter(row => !known.has(row.eventId) && ['SOS', 'CANE_FALL_ALERT'].includes(row.type));
-  if (!fresh.length) return;
-  const latest = fresh[0];
-  const note = `${latest.type === 'SOS' ? 'SOS' : 'Cảnh báo ngã'} mới từ ${app.device.displayName}. Mở mục SOS để xem và xác nhận.`;
-  message(note, true);
-  if (app.ttsEnabled && 'speechSynthesis' in window) {
-    const utterance = new SpeechSynthesisUtterance(note);
-    utterance.lang = 'vi-VN';
-    window.speechSynthesis.speak(utterance);
+    const incRows = await api(`/api/devices/${id}/incidents?limit=15`);
+    if (Array.isArray(incRows)) {
+      if (initial) {
+        incRows.forEach(r => state.seenEvents.add(r.eventId));
+      } else {
+        for (const r of incRows) {
+          if (!state.seenEvents.has(r.eventId)) handleIncomingIncident(r, true);
+        }
+      }
+      renderIncidentList(incRows);
+    }
+  } catch (_) {
+    renderOnline(false);
   }
 }
 
+/* ================= MAP & VISUAL GEOFENCE ================= */
+
 function ensureMap() {
-  if (app.map || typeof L === 'undefined') return;
-  app.map = L.map('map').setView([15, 105], 5); // map viewport only, no device marker
+  if (state.map || typeof L === 'undefined') return;
+  state.map = L.map('map', { zoomControl: true }).setView([20.9809, 105.7874], 15);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
-  }).addTo(app.map);
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap'
+  }).addTo(state.map);
+
+  state.map.on('click', ev => {
+    state.fenceDraft.lat = ev.latlng.lat;
+    state.fenceDraft.lon = ev.latlng.lng;
+    drawFenceCircle();
+    showToast('Đã chọn tâm vùng an toàn — bấm Lưu vùng');
+  });
+}
+
+function updateMapMarker() {
+  if (!state.map) return;
+  const loc = state.location;
+  if (!loc || loc.latitude == null || loc.longitude == null) {
+    $('map-loc-label').textContent = 'Chưa có tọa độ GPS';
+    return;
+  }
+  const pt = [loc.latitude, loc.longitude];
+  $('map-loc-label').textContent = loc.source === 'LAST_KNOWN'
+    ? `Vị trí gần nhất · ${formatTime(loc.location_timestamp)}`
+    : `Định vị trực tiếp · ${formatTime(loc.location_timestamp)}`;
+
+  if (!state.caneMarker) {
+    state.caneMarker = L.marker(pt).addTo(state.map);
+    state.map.setView(pt, 16);
+  } else {
+    state.caneMarker.setLatLng(pt);
+  }
+  if (state.accuracyCircle) state.map.removeLayer(state.accuracyCircle);
+  if (loc.accuracy_m) {
+    state.accuracyCircle = L.circle(pt, {
+      radius: loc.accuracy_m,
+      color: '#2563eb',
+      weight: 1,
+      fillOpacity: 0.12
+    }).addTo(state.map);
+  }
+}
+
+function drawFenceCircle() {
+  if (!state.map) return;
+  if (state.fenceCircle) {
+    state.map.removeLayer(state.fenceCircle);
+    state.fenceCircle = null;
+  }
+  const { lat, lon, radius, enabled } = state.fenceDraft;
+  if (lat == null || lon == null) return;
+  const isOutside = state.fence?.state === 'OUTSIDE' && enabled;
+  const color = isOutside ? '#dc2626' : enabled ? '#16a34a' : '#2563eb';
+  state.fenceCircle = L.circle([lat, lon], {
+    radius: Number(radius) || 200,
+    color,
+    weight: 2,
+    fillOpacity: 0.12
+  }).addTo(state.map);
 }
 
 async function loadLocation() {
   ensureMap();
-  if (!app.map) { $('location-note').textContent = 'Không tải được thư viện bản đồ.'; return; }
-  const id = encodeURIComponent(app.device.deviceId);
+  const id = encodeURIComponent(state.deviceId);
   try {
-    const cane = await api(`/api/devices/${id}/location/latest`);
-    if (!app.device || encodeURIComponent(app.device.deviceId) !== id) return;
-    let loc = cane;
-    if (app.device.type === 'REAL' && !['GNSS', 'WIFI'].includes(cane.source)) {
-      const reference = await api(`/api/devices/${id}/phone-reference`);
-      if (!app.device || encodeURIComponent(app.device.deviceId) !== id) return;
-      if (reference?.source === 'PHONE_LOCATION') {
-        loc = { ...reference, location_timestamp: reference.measured_at };
-      }
+    const loc = await api(`/api/devices/${id}/location/latest`);
+    if (loc && loc.latitude != null && loc.longitude != null) {
+      state.location = loc;
+      updateMapMarker();
     }
-    if (loc.source === 'NONE' || loc.latitude == null || loc.longitude == null) {
-      $('location-note').textContent = 'Chưa có vị trí sử dụng được.';
-      if (app.marker) app.map.removeLayer(app.marker);
-      if (app.accuracy) app.map.removeLayer(app.accuracy);
-      app.marker = app.accuracy = null;
-      app.markerIsPhone = false;
-      return;
-    }
-    $('location-note').textContent = `${loc.source}${loc.source === 'LAST_KNOWN' ? ' (vị trí cũ)' : loc.source === 'PHONE_LOCATION' ? ' (tham chiếu điện thoại, không phải GPS gậy)' : ''} · ${formatTime(loc.location_timestamp)}${loc.accuracy_m == null ? '' : ` · bán kính ước lượng ${Math.round(loc.accuracy_m)} m`}`;
-    const point = [loc.latitude, loc.longitude];
-    const isPhone = loc.source === 'PHONE_LOCATION';
-    if (!app.marker || app.markerIsPhone !== isPhone) {
-      if (app.marker) app.map.removeLayer(app.marker);
-      app.marker = isPhone ? L.circleMarker(point, { radius: 10, color: '#e9a64c', fillOpacity: 0.85 }).addTo(app.map)
-        : L.marker(point).addTo(app.map);
-      app.markerIsPhone = isPhone;
-    } else app.marker.setLatLng(point);
-    if (app.accuracy) app.map.removeLayer(app.accuracy);
-    app.accuracy = loc.accuracy_m == null ? null : L.circle(point, { radius: loc.accuracy_m, color: loc.source === 'PHONE_LOCATION' ? '#e9a64c' : '#61cddd' }).addTo(app.map);
-    app.map.setView(point, 15);
-  } catch (error) {
-    $('location-note').textContent = 'Không lấy được vị trí hiện tại; đã ẩn dấu vị trí cũ.';
-    if (app.marker) app.map.removeLayer(app.marker);
-    if (app.accuracy) app.map.removeLayer(app.accuracy);
-    app.marker = app.accuracy = null;
-    app.markerIsPhone = false;
-  }
+  } catch (_) {}
 }
 
-async function sharePhoneReference() {
-  const selected = app.device;
-  if (!selected || selected.type !== 'REAL' || selected.role !== 'OWNER') return;
-  if (!confirm('Bạn đang ở cạnh gậy và đồng ý chia sẻ vị trí điện thoại một lần trong tối đa 45 giây?')) return;
-  const generation = app.generation;
-  $('phone-share').disabled = true;
-  $('phone-reference-state').textContent = 'Đang xin quyền và lấy vị trí…';
-  try {
-    const permission = await Geolocation.requestPermissions();
-    if (permission.location !== 'granted' && permission.coarseLocation !== 'granted')
-      throw new Error('Bạn chưa cấp quyền vị trí.');
-    const fix = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
-    if (generation !== app.generation || !app.access || app.device?.deviceId !== selected.deviceId) return;
-    await api(`/api/devices/${encodeURIComponent(selected.deviceId)}/phone-reference`, 'PUT', {
-      latitude: fix.coords.latitude, longitude: fix.coords.longitude,
-      accuracy_m: fix.coords.accuracy, measured_at: new Date(fix.timestamp).toISOString(),
-      consent: true, co_located: true
-    });
-    $('phone-reference-state').textContent = 'Đã chia sẻ một lần; tự hết hạn sau 45 giây.';
-    await loadLocation();
-  } catch (error) {
-    $('phone-reference-state').textContent = error.status === 400 ?
-      'Vị trí quá cũ hoặc chưa phù hợp; hãy thử lại.' : `Không chia sẻ được vị trí: ${error.message || 'thiết bị không khả dụng'}`;
-  } finally {
-    if (app.device?.deviceId === selected.deviceId) $('phone-share').disabled = false;
-  }
-}
-
-async function revokePhoneReference(device = app.device, token = app.access) {
-  if (!device || device.type !== 'REAL' || device.role !== 'OWNER' || !token) return;
-  try {
-    await rawRequest(`/api/devices/${encodeURIComponent(device.deviceId)}/phone-reference`, 'DELETE', undefined, token);
-    if (app.device?.deviceId === device.deviceId) {
-      $('phone-reference-state').textContent = 'Đã thu hồi vị trí tham chiếu.';
-      await loadLocation();
-    }
-  } catch (_) { if (app.device?.deviceId === device.deviceId) $('phone-reference-state').textContent = 'Chưa thu hồi được; vị trí sẽ tự hết hạn.'; }
-}
-
-async function loadHistory() {
-  const id = encodeURIComponent(app.device.deviceId);
-  $('history-state').textContent = 'Đang tải…';
-  try {
-    const to = new Date(), from = new Date(to.getTime() - 24 * 3600 * 1000);
-    const rows = await api(`/api/devices/${id}/locations?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&limit=500`);
-    $('history-list').replaceChildren();
-    if (app.path && app.map) app.map.removeLayer(app.path);
-    app.path = null;
-    if (!rows.length) { $('history-state').textContent = 'Không có điểm vị trí trong 24 giờ.'; return; }
-    $('history-state').textContent = `${rows.length} điểm gần nhất; dữ liệu có thể bị giới hạn ở 500 điểm.`;
-    const ordered = rows.slice().reverse();
-    let segment = [], segments = [], priorTime = null;
-    for (const row of ordered) {
-      const item = document.createElement('li');
-      item.textContent = `${formatTime(row.location_timestamp)} · ${row.source} · ${Number(row.latitude).toFixed(5)}, ${Number(row.longitude).toFixed(5)}`;
-      $('history-list').append(item);
-      const timestamp = new Date(row.location_timestamp).getTime();
-      if (priorTime !== null && timestamp - priorTime > 5 * 60 * 1000) { if (segment.length > 1) segments.push(segment); segment = []; }
-      segment.push([row.latitude, row.longitude]);
-      priorTime = timestamp;
-    }
-    if (segment.length > 1) segments.push(segment);
-    if (app.map && segments.length) app.path = L.polyline(segments, { color: '#f5ce73' }).addTo(app.map);
-  } catch (error) { $('history-state').textContent = 'Không tải được lịch sử.'; }
-}
-
-async function loadIncidents() {
-  const id = encodeURIComponent(app.device.deviceId);
-  $('incident-list').textContent = 'Đang tải…';
-  try {
-    const rows = await api(`/api/devices/${id}/incidents?limit=50`);
-    $('incident-list').replaceChildren();
-    if (!rows.length) { $('incident-list').textContent = 'Chưa có sự kiện.'; return; }
-    for (const row of rows) {
-      const block = document.createElement('div');
-      block.className = 'incident';
-      const title = document.createElement('strong');
-      title.textContent = `${row.type} · ${formatTime(row.receivedAt)}`;
-      const button = document.createElement('button');
-      button.textContent = 'Xem trạng thái';
-      button.addEventListener('click', () => showIncident(row.eventId));
-      block.append(title, button);
-      $('incident-list').append(block);
-    }
-  } catch (error) { $('incident-list').textContent = 'Không tải được sự kiện.'; }
-}
-
-async function showIncident(eventId) {
-  const id = encodeURIComponent(app.device.deviceId), event = encodeURIComponent(eventId);
-  const panel = $('incident-detail');
-  panel.textContent = 'Đang tải…';
-  try {
-    const row = await api(`/api/devices/${id}/incidents/${event}`);
-    panel.replaceChildren();
-    for (const [label, value] of [
-      ['Mã sự kiện', row.event_id], ['Loại', row.type],
-      ['Máy chủ đã lưu', formatTime(row.server_stored_at)],
-      ['Người thân đã xác nhận', formatTime(row.caregiver_acknowledged_at)],
-      ['Gậy đã nhận phản hồi', row.command_state === 'APPLIED' ? 'Đã ghi nhận lệnh; không có nghĩa đã phát âm thanh' : row.command_state || 'Chưa có'],
-      ['Âm thanh trên gậy', row.voice_status === 'UNAVAILABLE' ? 'Không có loa trên gậy' : row.voice_status || 'Chưa có thông tin']
-    ]) {
-      const line = document.createElement('p');
-      line.textContent = `${label}: ${value}`;
-      panel.append(line);
-    }
-    if (['OWNER', 'CAREGIVER'].includes(app.device.role) && ['SOS', 'CANE_FALL_ALERT'].includes(row.type) && !row.caregiver_acknowledged_at) {
-      const button = document.createElement('button');
-      button.textContent = 'Xác nhận đã thấy SOS';
-      button.addEventListener('click', async () => {
-        button.disabled = true;
-        try { await api(`/api/devices/${id}/incidents/${event}/acknowledgments`, 'POST', {}); await showIncident(eventId); }
-        catch (_) { button.disabled = false; message('Không xác nhận được sự kiện.', true); }
-      });
-      panel.append(button);
-    }
-  } catch (_) { panel.textContent = 'Không lấy được chi tiết sự kiện.'; }
-}
-
-async function loadFence() {
-  const id = encodeURIComponent(app.device.deviceId);
+async function loadGeofence() {
+  const id = encodeURIComponent(state.deviceId);
   try {
     const fence = await api(`/api/devices/${id}/geofence`);
-    $('fence-lat').value = fence.centerLat;
-    $('fence-lon').value = fence.centerLon;
-    $('fence-radius').value = fence.radiusM;
-    $('fence-enabled').checked = fence.enabled;
-    $('fence-state').textContent = `Trạng thái: ${fence.state}`;
-    app.fenceVersion = fence.version;
-  } catch (error) {
-    app.fenceVersion = 0;
-    $('fence-state').textContent = error.status === 404 ? 'Chưa cấu hình vùng.' : 'Không tải được vùng.';
-  }
-}
+    state.fence = fence;
+    state.fenceDraft = {
+      lat: fence.centerLat,
+      lon: fence.centerLon,
+      radius: Math.round(fence.radiusM || 200),
+      enabled: !!fence.enabled
+    };
+    $('fence-radius').value = Math.min(1000, Math.max(50, state.fenceDraft.radius));
+    $('fence-radius-val').textContent = `${state.fenceDraft.radius} m`;
+    $('fence-enabled').checked = state.fenceDraft.enabled;
 
-async function saveFence() {
-  const id = encodeURIComponent(app.device.deviceId);
-  try {
-    const fence = await api(`/api/devices/${id}/geofence`, 'PUT', {
-      centerLat: Number($('fence-lat').value), centerLon: Number($('fence-lon').value),
-      radiusM: Number($('fence-radius').value), enabled: $('fence-enabled').checked,
-      version: app.fenceVersion
-    });
-    app.fenceVersion = fence.version;
-    $('fence-state').textContent = `Đã lưu · trạng thái ${fence.state}`;
-  } catch (error) { $('fence-state').textContent = error.status === 409 ? 'Vùng đã đổi ở nơi khác; tải lại trước khi lưu.' : 'Không lưu được vùng.'; }
-}
-
-function go(screen) {
-  document.querySelectorAll('.screen').forEach(element => { element.hidden = element.id !== screen; });
-  document.querySelectorAll('nav button').forEach(button => { button.classList.toggle('active', button.dataset.screen === screen); });
-  if (screen === 'map-screen') { ensureMap(); setTimeout(() => app.map?.invalidateSize(), 50); loadLocation(); }
-  if (screen === 'history') loadHistory();
-  if (screen === 'sos') loadIncidents();
-  if (screen === 'geofence') loadFence();
-}
-
-function installationId() {
-  let id = localStorage.getItem('smartcane-installation-id');
-  if (id && /^[A-Za-z0-9_-]{1,64}$/.test(id)) return id;
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  id = 'android-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  localStorage.setItem('smartcane-installation-id', id);
-  return id;
-}
-
-function openPushEvent(data) {
-  const eventId = data?.event_id;
-  const deviceId = data?.device_id;
-  if (typeof eventId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(eventId) ||
-      typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(deviceId)) return;
-  if (!app.access) { app.pendingOpen = data; return; }
-  if (!app.devices.some(device => device.deviceId === deviceId)) return;
-  app.device = app.devices.find(device => device.deviceId === deviceId);
-  renderDevices();
-  go('sos');
-  showIncident(eventId);
-}
-
-async function enablePush() {
-  if (!Capacitor.isNativePlatform()) {
-    $('push-state').textContent = 'Thông báo đẩy chỉ chạy trên Android đã cấu hình Firebase.';
-    return;
-  }
-  if (!__SMARTCANE_FIREBASE_CONFIGURED__) {
-    $('push-state').textContent = 'Chưa cấu hình Firebase cho bản Android này.';
-    return;
-  }
-  try {
-    if (!app.pushListenersReady) {
-      await PushNotifications.addListener('registration', async token => {
-        try {
-          app.installationId = installationId();
-          await api(`/api/me/installations/${app.installationId}/push-token`, 'PUT', { token: token.value });
-          app.pushRegistered = true;
-          $('push-state').textContent = 'Đã đăng ký nhận thông báo; chưa chứng minh điện thoại đã nhận push.';
-        } catch (_) { $('push-state').textContent = 'Không lưu được token thông báo trên máy chủ.'; }
-      });
-      await PushNotifications.addListener('registrationError', () => {
-        $('push-state').textContent = 'Đăng ký thông báo thất bại. Kiểm tra cấu hình Firebase.';
-      });
-      await PushNotifications.addListener('pushNotificationReceived', notification => {
-        const data = notification.data || {};
-        if (app.devices.some(device => device.deviceId === data.device_id))
-          message('Có cảnh báo mới. Mở mục SOS để xem sau khi xác thực.');
-      });
-      await PushNotifications.addListener('pushNotificationActionPerformed', action =>
-        openPushEvent(action.notification?.data));
-      app.pushListenersReady = true;
+    const pill = $('fence-status-pill');
+    if (!fence.enabled) {
+      pill.textContent = 'Đang tắt';
+      pill.className = 'pill muted';
+    } else if (fence.state === 'OUTSIDE') {
+      pill.textContent = 'Ngoài vùng';
+      pill.className = 'pill danger';
+    } else if (fence.state === 'INSIDE') {
+      pill.textContent = 'Trong vùng';
+      pill.className = 'pill safe';
+    } else {
+      pill.textContent = 'Đang theo dõi';
+      pill.className = 'pill';
     }
-    let permission = await PushNotifications.checkPermissions();
-    if (permission.receive !== 'granted') permission = await PushNotifications.requestPermissions();
-    if (permission.receive !== 'granted') {
-      $('push-state').textContent = 'Bạn chưa cho phép thông báo; vẫn xem dữ liệu trong ứng dụng được.';
+    drawFenceCircle();
+  } catch (_) {
+    $('fence-status-pill').textContent = 'Chưa thiết lập';
+    $('fence-status-pill').className = 'pill muted';
+  }
+}
+
+async function setFenceCenterHere() {
+  if (state.location?.latitude != null && state.location?.longitude != null) {
+    state.fenceDraft.lat = state.location.latitude;
+    state.fenceDraft.lon = state.location.longitude;
+    ensureMap();
+    state.map.setView([state.fenceDraft.lat, state.fenceDraft.lon], 16);
+    drawFenceCircle();
+    showToast('Đã lấy vị trí gậy làm tâm vùng');
+    return;
+  }
+  try {
+    const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 8000 });
+    state.fenceDraft.lat = pos.coords.latitude;
+    state.fenceDraft.lon = pos.coords.longitude;
+    ensureMap();
+    state.map.setView([state.fenceDraft.lat, state.fenceDraft.lon], 16);
+    drawFenceCircle();
+    showToast('Đã lấy vị trí điện thoại làm tâm vùng');
+  } catch (_) {
+    showToast('Chưa lấy được vị trí hiện tại — hãy chạm lên bản đồ');
+  }
+}
+
+async function saveGeofence() {
+  if (state.fenceDraft.lat == null || state.fenceDraft.lon == null) {
+    showToast('Hãy chạm lên bản đồ để chọn tâm vùng trước');
+    return;
+  }
+  const id = encodeURIComponent(state.deviceId);
+  try {
+    const saved = await api(`/api/devices/${id}/geofence`, 'PUT', {
+      centerLat: state.fenceDraft.lat,
+      centerLon: state.fenceDraft.lon,
+      radiusM: Number($('fence-radius').value),
+      enabled: $('fence-enabled').checked,
+      version: null
+    });
+    state.fence = saved;
+    await loadGeofence();
+    showToast('Đã lưu vùng an toàn');
+  } catch (_) {
+    showToast('Không lưu được vùng an toàn');
+  }
+}
+
+async function toggleHistoryPath() {
+  ensureMap();
+  if (state.pathVisible) {
+    if (state.pathLayer) state.map.removeLayer(state.pathLayer);
+    state.pathLayer = null;
+    state.pathVisible = false;
+    $('btn-path-toggle').textContent = 'Lộ trình 24h';
+    return;
+  }
+  const id = encodeURIComponent(state.deviceId);
+  try {
+    const to = new Date();
+    const from = new Date(to.getTime() - 24 * 3600 * 1000);
+    const rows = await api(`/api/devices/${id}/locations?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&limit=300`);
+    if (!rows.length) {
+      showToast('Chưa có lộ trình trong 24 giờ qua');
       return;
     }
-    await PushNotifications.register();
-    $('push-state').textContent = 'Đang đăng ký thông báo…';
-  } catch (_) { $('push-state').textContent = 'Không bật được thông báo trên thiết bị này.'; }
+    const pts = rows.slice().reverse().map(r => [r.latitude, r.longitude]);
+    if (state.pathLayer) state.map.removeLayer(state.pathLayer);
+    state.pathLayer = L.polyline(pts, { color: '#2563eb', weight: 3 }).addTo(state.map);
+    state.map.fitBounds(state.pathLayer.getBounds(), { padding: [24, 24] });
+    state.pathVisible = true;
+    $('btn-path-toggle').textContent = 'Ẩn lộ trình';
+  } catch (_) {
+    showToast('Không tải được lộ trình');
+  }
 }
 
-$('api-url').value = localStorage.getItem('smartcane-api-base') || '';
-$('login-button').addEventListener('click', login);
-$('password').addEventListener('keydown', event => { if (event.key === 'Enter') login(); });
-$('logout-button').addEventListener('click', () => logout());
-$('device-select').addEventListener('change', () => {
-  const oldDevice = app.device;
-  app.generation++;
-  app.device = app.devices.find(device => device.deviceId === $('device-select').value);
-  app.seenIncidents.delete(encodeURIComponent(app.device.deviceId));
-  if (app.marker && app.map) app.map.removeLayer(app.marker);
-  if (app.accuracy && app.map) app.map.removeLayer(app.accuracy);
-  app.marker = app.accuracy = null;
-  app.markerIsPhone = false;
-  $('location-note').textContent = 'Đang tải vị trí thiết bị đã chọn…';
-  revokePhoneReference(oldDevice, app.access);
-  renderDevices();
-  poll();
-  go('overview');
-});
-$('history-load').addEventListener('click', loadHistory);
-$('incidents-load').addEventListener('click', loadIncidents);
-$('fence-save').addEventListener('click', saveFence);
-$('push-enable').addEventListener('click', enablePush);
-$('phone-share').addEventListener('click', sharePhoneReference);
-$('phone-revoke').addEventListener('click', () => revokePhoneReference());
-$('tts-enable').addEventListener('change', event => {
-  app.ttsEnabled = event.target.checked;
-  if (!app.ttsEnabled && 'speechSynthesis' in window) window.speechSynthesis.cancel();
-});
-document.querySelectorAll('nav button').forEach(button => button.addEventListener('click', () => go(button.dataset.screen)));
-document.addEventListener('visibilitychange', () => { if (!document.hidden && app.access) poll(); });
+/* ================= INCIDENTS LIST ================= */
+
+async function loadIncidents() {
+  if (!state.server) return;
+  const id = encodeURIComponent(state.deviceId);
+  try {
+    const rows = await api(`/api/devices/${id}/incidents?limit=25`);
+    renderIncidentList(rows);
+  } catch (_) {}
+}
+
+function renderIncidentList(rows) {
+  const box = $('incident-list');
+  box.replaceChildren();
+  if (!rows || !rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-text';
+    empty.textContent = 'Chưa có sự cố nào được ghi nhận.';
+    box.append(empty);
+    return;
+  }
+  const labels = {
+    SOS: 'Khẩn cấp SOS',
+    CANE_FALL_ALERT: 'Cảnh báo ngã gậy',
+    GEOFENCE_ALERT: 'Rời khỏi vùng an toàn',
+    CANCEL: 'Đã tắt báo động'
+  };
+  for (const row of rows) {
+    const item = document.createElement('div');
+    item.className = 'incident-row';
+    const left = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = labels[row.type] || row.type;
+    const time = document.createElement('span');
+    time.textContent = formatDateTime(row.receivedAt);
+    left.append(title, time);
+
+    const badge = document.createElement('span');
+    badge.className = 'pill ' + (row.type === 'CANCEL' ? 'safe' : 'danger');
+    badge.textContent = row.type === 'CANCEL' ? 'An toàn' : 'Cảnh báo';
+    item.append(left, badge);
+    box.append(item);
+  }
+}
+
+/* ================= NAVIGATION & UI MODES ================= */
+
+function setUiMode(mode) {
+  state.uiMode = mode === 'blind' ? 'blind' : 'caregiver';
+  localStorage.setItem(STORAGE.uiMode, state.uiMode);
+
+  $('mode-caregiver').classList.toggle('active', state.uiMode === 'caregiver');
+  $('mode-blind').classList.toggle('active', state.uiMode === 'blind');
+  $('caregiver-view').hidden = state.uiMode !== 'caregiver';
+  $('blind-view').hidden = state.uiMode !== 'blind';
+
+  if (isNative) {
+    VoiceAssistant.setVolumeKeyTrigger({ enabled: state.uiMode === 'blind' }).catch(() => {});
+  }
+  if (state.uiMode === 'blind') {
+    speak('Chế độ người khiếm thị. Chạm vào giữa màn hình hoặc bấm phím âm lượng để nói lệnh.', true);
+  } else {
+    stopVoiceListening();
+  }
+}
+
+function switchTab(tabId) {
+  document.querySelectorAll('.tab-panel').forEach(p => { p.hidden = p.id !== tabId; });
+  document.querySelectorAll('.nav-btn').forEach(b => { b.classList.toggle('active', b.dataset.tab === tabId); });
+  if (tabId === 'tab-map') {
+    ensureMap();
+    setTimeout(() => state.map?.invalidateSize(), 60);
+    loadLocation();
+    loadGeofence();
+  }
+  if (tabId === 'tab-sos') loadIncidents();
+}
+
+function loadSettingsUI() {
+  $('cfg-server').value = state.server;
+  $('cfg-device').value = state.deviceId;
+  $('cfg-phone').value = state.phone;
+  $('cfg-tts').checked = state.ttsEnabled;
+  $('cfg-alarm').checked = state.alarmEnabled;
+}
+
+function saveSettings() {
+  try {
+    const cleanServer = normalizeServer($('cfg-server').value);
+    const cleanDevice = ($('cfg-device').value || 'cane-01').trim();
+    if (!cleanServer) throw new Error('Nhập địa chỉ máy chủ hợp lệ');
+    state.server = cleanServer;
+    state.deviceId = cleanDevice;
+    state.phone = $('cfg-phone').value.trim();
+    state.ttsEnabled = $('cfg-tts').checked;
+    state.alarmEnabled = $('cfg-alarm').checked;
+
+    localStorage.setItem(STORAGE.server, state.server);
+    localStorage.setItem(STORAGE.device, state.deviceId);
+    localStorage.setItem(STORAGE.phone, state.phone);
+    localStorage.setItem(STORAGE.tts, String(state.ttsEnabled));
+    localStorage.setItem(STORAGE.alarm, String(state.alarmEnabled));
+
+    $('cfg-server').value = state.server;
+    state.seenEvents.clear();
+    connectLive();
+    showToast('Đã lưu và kết nối lại');
+  } catch (err) {
+    showToast(err.message || 'Địa chỉ máy chủ không hợp lệ');
+  }
+}
+
+/* ================= EVENT BINDINGS ================= */
+
+function bindEvents() {
+  $('mode-caregiver').addEventListener('click', () => setUiMode('caregiver'));
+  $('mode-blind').addEventListener('click', () => setUiMode('blind'));
+
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Control tab
+  $('btn-find-cane').addEventListener('click', () => sendFindCane().catch(() => showToast('Không gửi được lệnh')));
+  document.querySelectorAll('[data-cane-mode]').forEach(btn => {
+    btn.addEventListener('click', () => sendCaneMode(btn.dataset.caneMode).catch(() => showToast('Không gửi được lệnh')));
+  });
+  document.querySelectorAll('[data-led-mode]').forEach(btn => {
+    btn.addEventListener('click', () => sendLedMode(btn.dataset.ledMode).catch(() => showToast('Không gửi được lệnh')));
+  });
+
+  // Map & Geofence tab
+  $('fence-radius').addEventListener('input', ev => {
+    state.fenceDraft.radius = Number(ev.target.value);
+    $('fence-radius-val').textContent = `${state.fenceDraft.radius} m`;
+    drawFenceCircle();
+  });
+  $('fence-enabled').addEventListener('change', ev => {
+    state.fenceDraft.enabled = ev.target.checked;
+    drawFenceCircle();
+  });
+  $('btn-fence-here').addEventListener('click', setFenceCenterHere);
+  $('btn-fence-save').addEventListener('click', saveGeofence);
+  $('btn-path-toggle').addEventListener('click', toggleHistoryPath);
+  $('btn-open-maps').addEventListener('click', openExternalMaps);
+  $('btn-map-call').addEventListener('click', dialEmergency);
+
+  // SOS tab & banner
+  $('btn-reassure').addEventListener('click', () => sendReassure().catch(() => showToast('Không gửi được tín hiệu')));
+  $('banner-reassure').addEventListener('click', () => sendReassure().catch(() => showToast('Không gửi được tín hiệu')));
+  $('btn-cancel-sos').addEventListener('click', () => sendCancelSos().catch(() => showToast('Không tắt được còi')));
+  $('banner-cancel').addEventListener('click', () => sendCancelSos().catch(() => showToast('Không tắt được còi')));
+  $('btn-sos-call').addEventListener('click', dialEmergency);
+  $('banner-call').addEventListener('click', dialEmergency);
+  $('btn-refresh-sos').addEventListener('click', loadIncidents);
+
+  // Settings tab
+  $('btn-save-cfg').addEventListener('click', saveSettings);
+  $('cfg-tts').addEventListener('change', ev => {
+    state.ttsEnabled = ev.target.checked;
+    localStorage.setItem(STORAGE.tts, String(state.ttsEnabled));
+  });
+  $('cfg-alarm').addEventListener('change', ev => {
+    state.alarmEnabled = ev.target.checked;
+    localStorage.setItem(STORAGE.alarm, String(state.alarmEnabled));
+  });
+
+  // Blind Voice Companion controls
+  $('voice-mic-btn').addEventListener('click', startVoiceListening);
+  $('handsfree-toggle').addEventListener('change', ev => {
+    state.handsFree = ev.target.checked;
+    if (state.handsFree) startVoiceListening();
+    else stopVoiceListening();
+  });
+  $('blind-find').addEventListener('click', () => handleVoiceCommand('tìm gậy'));
+  $('blind-silent').addEventListener('click', () => handleVoiceCommand('yên tĩnh'));
+  $('blind-led').addEventListener('click', () => handleVoiceCommand('bật đèn'));
+  $('blind-sos').addEventListener('click', () => handleVoiceCommand('cứu tôi'));
+
+  // Native plugin listeners
+  if (isNative) {
+    VoiceAssistant.addListener('voiceState', data => {
+      if (data.state === 'listening') setMicVisual(true, 'Đang lắng nghe…');
+      else if (data.state === 'processing') setMicVisual(false, 'Đang xử lý…');
+      else {
+        setMicVisual(false);
+        scheduleHandsFreeRestart();
+      }
+    });
+    VoiceAssistant.addListener('voiceResult', data => {
+      if (data.partial) $('voice-heard').textContent = `"${data.text}"`;
+      else if (data.text) handleVoiceCommand(data.text);
+    });
+    VoiceAssistant.addListener('hardwareTrigger', () => {
+      if (state.uiMode === 'blind') startVoiceListening();
+    });
+  }
+}
+
+/* ================= INIT ================= */
+
+loadSettingsUI();
+bindEvents();
+setUiMode(state.uiMode);
+connectLive();

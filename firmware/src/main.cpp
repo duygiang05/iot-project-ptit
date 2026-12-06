@@ -20,6 +20,9 @@
 #ifndef ENABLE_V5_REAL
 #define ENABLE_V5_REAL 0
 #endif
+#ifndef ENABLE_DUAL_DEMO
+#define ENABLE_DUAL_DEMO 0
+#endif
 #if ENABLE_V5_REAL && (!ENABLE_V5_PROTOCOL || ENABLE_VOICE_MOCK)
 #error REAL requires V5 protocol and cannot enable mock voice
 #endif
@@ -102,6 +105,54 @@ static constexpr uint32_t SERIAL_LOG_INTERVAL_MS = 1000;
 // Hardware Limits conforming to Smart Cane V2 verified logic
 static constexpr float FRONT_LIMIT_CM = 50.0f;
 static constexpr float DOWN_LIMIT_CM = 25.0f;
+
+// Dynamic cane control state (2-way commands: FIND_CANE, SET_MODE, SET_LED, CAREGIVER_ACK)
+enum class CaneMode : uint8_t { OUTDOOR = 0, INDOOR = 1, SILENT = 2 };
+enum class LedMode : uint8_t { AUTO = 0, ON = 1, OFF = 2 };
+CaneMode caneMode = CaneMode::OUTDOOR;
+LedMode ledMode = LedMode::AUTO;
+float activeFrontLimitCm = FRONT_LIMIT_CM;
+bool obstacleBuzzerEnabled = true;
+uint32_t findUntilMs = 0;
+uint32_t reassuranceUntilMs = 0;
+uint32_t reassuranceStartMs = 0;
+#if ENABLE_DUAL_DEMO
+char lastDualCmdId[96] = {};
+#endif
+
+const char* caneModeName(CaneMode m) {
+  switch (m) {
+    case CaneMode::INDOOR: return "INDOOR";
+    case CaneMode::SILENT: return "SILENT";
+    default: return "OUTDOOR";
+  }
+}
+
+const char* ledModeName(LedMode m) {
+  switch (m) {
+    case LedMode::ON: return "ON";
+    case LedMode::OFF: return "OFF";
+    default: return "AUTO";
+  }
+}
+
+void applyCaneMode(CaneMode m) {
+  caneMode = m;
+  switch (m) {
+    case CaneMode::INDOOR:
+      activeFrontLimitCm = 30.0f;
+      obstacleBuzzerEnabled = false;
+      break;
+    case CaneMode::SILENT:
+      activeFrontLimitCm = 50.0f;
+      obstacleBuzzerEnabled = false;
+      break;
+    default:
+      activeFrontLimitCm = 70.0f;
+      obstacleBuzzerEnabled = true;
+      break;
+  }
+}
 // Measured with the installed 3-pin sensor: dry is normally below ~100 ADC
 // and wet is around 250+ ADC. Keep hysteresis to prevent borderline noise.
 static constexpr uint8_t WATER_ADC_SAMPLES = 8;
@@ -338,18 +389,101 @@ void handleMqttCommand(uint32_t nowMs) {
     if (messageSize > 512 || deserializeJson(command, payload) ||
         !command["device_id"].is<const char*>() ||
         strcmp(command["device_id"].as<const char*>(), DEVICE_ID) ||
-        !command["command_id"].is<const char*>() ||
-        !command["target_event_id"].is<const char*>() ||
         !command["type"].is<const char*>()) return;
-    const char* commandId = command["command_id"].as<const char*>();
-    const char* target = command["target_event_id"].as<const char*>();
     const char* type = command["type"].as<const char*>();
+    const char* commandId = command["command_id"].is<const char*>() ? command["command_id"].as<const char*>() : "";
+    const char* target = command["target_event_id"].is<const char*>() ? command["target_event_id"].as<const char*>() : "";
+
+    // Practical 2-way commands: FIND_CANE, SET_MODE, SET_LED, CANCEL_SOS
+    if (!strcmp(type, "FIND_CANE")) {
+      uint32_t durS = command["duration_s"].is<uint32_t>() ? command["duration_s"].as<uint32_t>() : 10;
+      if (durS < 3) durS = 3;
+      if (durS > 30) durS = 30;
+      findUntilMs = nowMs + durS * 1000UL;
+      Serial.printf("[COMMAND] FIND_CANE active for %lus\n", static_cast<unsigned long>(durS));
+      if (safeIdentifier(commandId, 96)) {
+        char reply[256];
+        snprintf(reply, sizeof(reply),
+          "{\"schema_version\":5,\"device_id\":\"%s\",\"command_id\":\"%s\",\"target_event_id\":\"%s\",\"status\":\"APPLIED\",\"voice_status\":\"UNAVAILABLE\"}",
+          DEVICE_ID, commandId, target);
+        publishMessage(COMMAND_ACK_TOPIC, reply, 1);
+      }
+      return;
+    }
+    if (!strcmp(type, "SET_MODE")) {
+      const char* mode = command["mode"].is<const char*>() ? command["mode"].as<const char*>() : "OUTDOOR";
+      if (!strcmp(mode, "INDOOR")) applyCaneMode(CaneMode::INDOOR);
+      else if (!strcmp(mode, "SILENT")) applyCaneMode(CaneMode::SILENT);
+      else applyCaneMode(CaneMode::OUTDOOR);
+      Serial.printf("[COMMAND] SET_MODE=%s (limit=%.0fcm buzzer=%s)\n",
+                    caneModeName(caneMode), activeFrontLimitCm, obstacleBuzzerEnabled ? "ON" : "OFF");
+      if (safeIdentifier(commandId, 96)) {
+        char reply[256];
+        snprintf(reply, sizeof(reply),
+          "{\"schema_version\":5,\"device_id\":\"%s\",\"command_id\":\"%s\",\"target_event_id\":\"%s\",\"status\":\"APPLIED\",\"voice_status\":\"UNAVAILABLE\"}",
+          DEVICE_ID, commandId, target);
+        publishMessage(COMMAND_ACK_TOPIC, reply, 1);
+      }
+      return;
+    }
+    if (!strcmp(type, "SET_LED")) {
+      const char* led = command["led"].is<const char*>() ? command["led"].as<const char*>() : "AUTO";
+      if (!strcmp(led, "ON")) ledMode = LedMode::ON;
+      else if (!strcmp(led, "OFF")) ledMode = LedMode::OFF;
+      else ledMode = LedMode::AUTO;
+      Serial.printf("[COMMAND] SET_LED=%s\n", ledModeName(ledMode));
+      if (safeIdentifier(commandId, 96)) {
+        char reply[256];
+        snprintf(reply, sizeof(reply),
+          "{\"schema_version\":5,\"device_id\":\"%s\",\"command_id\":\"%s\",\"target_event_id\":\"%s\",\"status\":\"APPLIED\",\"voice_status\":\"UNAVAILABLE\"}",
+          DEVICE_ID, commandId, target);
+        publishMessage(COMMAND_ACK_TOPIC, reply, 1);
+      }
+      return;
+    }
+    if (!strcmp(type, "CANCEL_SOS")) {
+      findUntilMs = 0;
+      reassuranceUntilMs = 0;
+      safety.cancel(nowMs);
+      Serial.println("[COMMAND] CANCEL_SOS (JSON)");
+      if (safeIdentifier(commandId, 96)) {
+        char reply[256];
+        snprintf(reply, sizeof(reply),
+          "{\"schema_version\":5,\"device_id\":\"%s\",\"command_id\":\"%s\",\"target_event_id\":\"%s\",\"status\":\"APPLIED\",\"voice_status\":\"UNAVAILABLE\"}",
+          DEVICE_ID, commandId, target);
+        publishMessage(COMMAND_ACK_TOPIC, reply, 1);
+      }
+      return;
+    }
+
+    if (!command["command_id"].is<const char*>() ||
+        !command["target_event_id"].is<const char*>()) return;
     if (!safeIdentifier(commandId, 96) || !safeIdentifier(target, 80)) return;
+#if ENABLE_DUAL_DEMO
+    CommandDecision decision = CommandDecision::REJECTED;
+    if (!strcmp(type, "CAREGIVER_ACK")) {
+      if (!strcmp(commandId, lastDualCmdId)) {
+        decision = CommandDecision::DUPLICATE;
+      } else {
+        strncpy(lastDualCmdId, commandId, sizeof(lastDualCmdId) - 1);
+        decision = CommandDecision::APPLIED;
+      }
+    }
+#else
     const auto decision = commandGate.check(DEVICE_ID, DEVICE_ID, commandId,
         target, lastStoredSosId, type,
         parseUtcSeconds(command["issued_at"].as<const char*>()),
         parseUtcSeconds(command["expires_at"].as<const char*>()),
         static_cast<int64_t>(time(nullptr)));
+#endif
+    if (decision == CommandDecision::APPLIED && !strcmp(type, "CAREGIVER_ACK")) {
+      // Physical reassurance: transition from continuous panic siren to 3 calm confirmation pulses + LED beacon
+      if (safety.isEmergency() || safety.isFallWarning()) {
+        safety.cancel(nowMs);
+      }
+      reassuranceStartMs = nowMs;
+      reassuranceUntilMs = nowMs + 6000UL;
+    }
     const char* voiceStatus = "UNAVAILABLE";
 #if ENABLE_VOICE_MOCK
     if (decision == CommandDecision::APPLIED &&
@@ -369,9 +503,11 @@ void handleMqttCommand(uint32_t nowMs) {
     return;
   }
 #endif
-#if !ENABLE_V5_PROTOCOL
+#if !ENABLE_V5_PROTOCOL || ENABLE_DUAL_DEMO
   Serial.printf("[MQTT COMMAND] topic=%s payload=%s\n", topic.c_str(), payload.c_str());
   if (topic == COMMAND_TOPIC && payload == "CANCEL_SOS") {
+    findUntilMs = 0;
+    reassuranceUntilMs = 0;
     safety.cancel(nowMs);
   }
 #endif
@@ -502,9 +638,12 @@ void publishTelemetry(uint32_t now) {
     snprintf(tiltBuffer, sizeof(tiltBuffer), "null");
   }
 
-  char json[768];
+  char json[960];
   const bool fallWarning = safety.isFallWarning();
   const uint32_t fallWarningRemainingMs = safety.fallWarningRemainingMs(now);
+  const bool findActive = (findUntilMs != 0 && static_cast<int32_t>(findUntilMs - now) > 0);
+  const bool reassuranceActive = (reassuranceUntilMs != 0 && static_cast<int32_t>(reassuranceUntilMs - now) > 0);
+  const bool ledOnNow = (ledMode == LedMode::ON) || (ledMode == LedMode::AUTO && isDark) || findActive || reassuranceActive;
   // light_level is 1 (dark) or 0 (light) from LDR DO
   if (hasFreshGpsFix()) {
     snprintf(json, sizeof(json),
@@ -514,7 +653,7 @@ void publishTelemetry(uint32_t now) {
       "\"fall_warning\":%s,\"fall_warning_remaining_ms\":%lu,\"sos_active\":%s}",
       DEVICE_ID, distanceBuffer, downDistanceBuffer, tiltBuffer, gps.location.lat(), gps.location.lng(),
       waterDetected ? "true" : "false", waterADC, isDark ? 1 : 0,
-      isDark ? "true" : "false", motorActive ? "true" : "false",
+      ledOnNow ? "true" : "false", motorActive ? "true" : "false",
       fallWarning ? "true" : "false", static_cast<unsigned long>(fallWarningRemainingMs),
       safety.isEmergency() ? "true" : "false");
   } else {
@@ -525,17 +664,17 @@ void publishTelemetry(uint32_t now) {
       "\"fall_warning\":%s,\"fall_warning_remaining_ms\":%lu,\"sos_active\":%s}",
       DEVICE_ID, distanceBuffer, downDistanceBuffer, tiltBuffer,
       waterDetected ? "true" : "false", waterADC, isDark ? 1 : 0,
-      isDark ? "true" : "false", motorActive ? "true" : "false",
+      ledOnNow ? "true" : "false", motorActive ? "true" : "false",
       fallWarning ? "true" : "false", static_cast<unsigned long>(fallWarningRemainingMs),
       safety.isEmergency() ? "true" : "false");
   }
 
 #if ENABLE_V5_PROTOCOL
-  // Preserve V4 sensor fields while adding V5 source/quality metadata.
+  // Preserve V4 sensor fields while adding V5 source/quality metadata + 2-way cane control state.
   const size_t used = strlen(json);
   if (used > 1 && json[used - 1] == '}') {
     json[used - 1] = 0;
-    char extra[320];
+    char extra[420];
     const bool fix = hasFreshGpsFix();
     char measuredAt[36] = "null";
     if (fix && gps.date.isValid() && gps.time.isValid() &&
@@ -549,10 +688,13 @@ void publishTelemetry(uint32_t now) {
     const float hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 0.0f;
     snprintf(extra, sizeof(extra),
       ",\"schema_version\":5,\"boot_id\":\"%08lX\",\"seq\":%lu,\"network_type\":\"WIFI\","
-      "\"location_source\":\"%s\",\"location_timestamp\":%s,\"gps_satellites\":%u,\"gps_hdop\":%.2f,\"gps_fix_age_ms\":%lu}",
+      "\"location_source\":\"%s\",\"location_timestamp\":%s,\"gps_satellites\":%u,\"gps_hdop\":%.2f,\"gps_fix_age_ms\":%lu,"
+      "\"cane_mode\":\"%s\",\"led_mode\":\"%s\",\"find_active\":%s,\"reassurance_active\":%s}",
       static_cast<unsigned long>(bootNonce), static_cast<unsigned long>(++telemetrySequence),
       fix ? "GNSS" : "NONE", measuredAt, satellites, hdop,
-      fix ? static_cast<unsigned long>(gps.location.age()) : 0UL);
+      fix ? static_cast<unsigned long>(gps.location.age()) : 0UL,
+      caneModeName(caneMode), ledModeName(ledMode),
+      findActive ? "true" : "false", reassuranceActive ? "true" : "false");
     if (used + strlen(extra) < sizeof(json)) strcat(json, extra);
     else { json[used - 1] = '}'; json[used] = 0; }
   }
@@ -664,10 +806,30 @@ void loop() {
 
   const bool rawButtonLevel = digitalRead(Pin::SOS_BUTTON);
   safety.update(rawButtonLevel, tiltAngle, now);
+  if (rawButtonLevel == LOW && findUntilMs != 0 && static_cast<int32_t>(findUntilMs - now) > 0) {
+    // Pressing the physical button immediately stops Find My Cane
+    findUntilMs = 0;
+  }
 
-  // 2. Light Sensor DO & Night LED
+  // Expire Find Cane / Reassurance timers cleanly
+  if (findUntilMs != 0 && static_cast<int32_t>(findUntilMs - now) <= 0) findUntilMs = 0;
+  if (reassuranceUntilMs != 0 && static_cast<int32_t>(reassuranceUntilMs - now) <= 0) reassuranceUntilMs = 0;
+  const bool findActive = (findUntilMs != 0);
+  const bool reassuranceActive = (reassuranceUntilMs != 0);
+
+  // 2. Light Sensor DO & Night LED (with remote override + Find/Reassurance beacon flash)
   isDark = (digitalRead(Pin::LDR_DO) == HIGH);
-  digitalWrite(Pin::LED, isDark ? HIGH : LOW);
+  bool ledOutput = false;
+  if (findActive || reassuranceActive) {
+    ledOutput = ((now % 300) < 150); // Rapid visual locator beacon
+  } else if (ledMode == LedMode::ON) {
+    ledOutput = true;
+  } else if (ledMode == LedMode::OFF) {
+    ledOutput = false;
+  } else {
+    ledOutput = isDark;
+  }
+  digitalWrite(Pin::LED, ledOutput ? HIGH : LOW);
 
   // 3. Periodic Sensor Measurement (Non-blocking cycle)
   if (now - lastSensorRead >= SENSOR_INTERVAL_MS) {
@@ -682,8 +844,8 @@ void loop() {
     // Down distance
     downCM = readDistance(Pin::HC_DOWN_TRIG, Pin::HC_DOWN_ECHO);
 
-    // Obstacle danger evaluation
-    frontDanger = (frontCM > 0 && frontCM < FRONT_LIMIT_CM);
+    // Obstacle danger evaluation (uses dynamic mode limit)
+    frontDanger = (frontCM > 0 && frontCM < activeFrontLimitCm);
     downDanger = (downCM > DOWN_LIMIT_CM);
 
     // Average several samples and require consecutive confirmations to
@@ -697,20 +859,33 @@ void loop() {
   if (safety.isEmergency()) {
     // SOS Rescue Alarm or Suspected Fall Alert -> Continuous Loud Tone
     buzzerActive = true;
+  } else if (reassuranceActive) {
+    // Caregiver ACK Reassurance -> 3 calm long pulses (600ms ON / 400ms OFF)
+    const uint32_t elapsed = now - reassuranceStartMs;
+    buzzerActive = (elapsed < 3000) && ((elapsed % 1000) < 600);
+  } else if (findActive) {
+    // Find My Cane -> distinctive double-beep every second
+    const uint32_t phase = now % 1000;
+    buzzerActive = (phase < 130) || (phase >= 230 && phase < 360);
   } else if (safety.isFallWarning()) {
     // Fall warning -> 100ms ON / 100ms OFF for up to 10 seconds.
     buzzerActive = ((now % 200) < 100);
-  } else if (frontDanger || downDanger) {
-    // Obstacle danger -> 100ms ON / 100ms OFF.
+  } else if ((frontDanger || downDanger) && obstacleBuzzerEnabled) {
+    // Obstacle danger -> 100ms ON / 100ms OFF (suppressed in INDOOR/SILENT mode).
     buzzerActive = ((now % 200) < 100);
   } else {
     buzzerActive = false;
   }
   digitalWrite(Pin::BUZZER_DRIVER, buzzerActive ? HIGH : LOW);
 
-  // Motor: continuous for SOS/fall warning, 1s ON / 3s OFF for obstacles.
+  // Motor: continuous for SOS/fall warning, 3 long reassurance pulses, gentle find pulse, 1s ON / 3s OFF for obstacles.
   if (safety.isEmergency() || safety.isFallWarning()) {
     motorActive = true;
+  } else if (reassuranceActive) {
+    const uint32_t elapsed = now - reassuranceStartMs;
+    motorActive = (elapsed < 3000) && ((elapsed % 1000) < 600);
+  } else if (findActive) {
+    motorActive = ((now % 1000) < 350);
   } else if (frontDanger || downDanger) {
     motorActive = (now % MOTOR_OBSTACLE_CYCLE_MS) < MOTOR_OBSTACLE_ON_MS;
   } else {

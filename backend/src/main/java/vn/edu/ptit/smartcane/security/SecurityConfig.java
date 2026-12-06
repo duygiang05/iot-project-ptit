@@ -44,9 +44,14 @@ public class SecurityConfig {
 
     @Bean
     CorsConfigurationSource corsConfigurationSource(
-            @Value("${smartcane.security.cors-origins:http://127.0.0.1:5500,http://localhost:5500,https://localhost}") String origins) {
+            @Value("${smartcane.security.cors-origins:http://127.0.0.1:5500,http://localhost:5500,https://localhost,http://localhost}") String origins,
+            @Value("${smartcane.security.enabled:false}") boolean enabled) {
         CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(Arrays.stream(origins.split(",")).map(String::trim).filter(s -> !s.isBlank()).toList());
+        if (!enabled) {
+            config.setAllowedOriginPatterns(List.of("*"));
+        } else {
+            config.setAllowedOrigins(Arrays.stream(origins.split(",")).map(String::trim).filter(s -> !s.isBlank()).toList());
+        }
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
         config.setAllowCredentials(false);

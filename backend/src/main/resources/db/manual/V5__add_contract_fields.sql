@@ -13,6 +13,11 @@ ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS location_accuracym double precisi
 ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS network_type varchar(255);
 ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS battery_percent integer;
 ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS voice_state varchar(255);
+ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS cane_mode varchar(255);
+ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS led_mode varchar(255);
+ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS find_active boolean;
+ALTER TABLE telemetry ADD COLUMN IF NOT EXISTS reassurance_active boolean;
+CREATE INDEX IF NOT EXISTS idx_telemetry_device_boot_seq ON telemetry (device_id, boot_id, seq);
 ALTER TABLE incident ADD COLUMN IF NOT EXISTS schema_version integer;
 ALTER TABLE incident ADD COLUMN IF NOT EXISTS simulated boolean;
 ALTER TABLE incident ADD COLUMN IF NOT EXISTS location_source varchar(255);
