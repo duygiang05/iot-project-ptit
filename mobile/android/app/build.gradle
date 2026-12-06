@@ -1,5 +1,12 @@
 apply plugin: 'com.android.application'
 
+def computedVersionCode = project.hasProperty('versionCodeOverride')
+        ? Integer.parseInt(project.property('versionCodeOverride').toString())
+        : 10
+def computedVersionName = project.hasProperty('versionNameOverride')
+        ? project.property('versionNameOverride').toString()
+        : "1.2.0"
+
 android {
     namespace = "vn.edu.ptit.smartcane.connect"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,8 +14,8 @@ android {
         applicationId "vn.edu.ptit.smartcane.connect"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode computedVersionCode
+        versionName computedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,9 +23,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        debug {
+            storeFile file("smartcane-connect-dev.jks")
+            storePassword "smartcane123"
+            keyAlias "smartcane"
+            keyPassword "smartcane123"
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }

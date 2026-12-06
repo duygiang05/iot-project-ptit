@@ -38,16 +38,28 @@ jobs:
           npm run check
           npm run sync:android
 
-      - name: Build Android Debug APK
+      - name: Build signed Android APK (auto version)
         working-directory: mobile/android
         run: |
+          VER_CODE=$((10 + ${{ github.run_number }}))
+          VER_NAME="1.2.${{ github.run_number }}"
+          echo "VER_CODE=$VER_CODE" >> $GITHUB_ENV
+          echo "VER_NAME=$VER_NAME" >> $GITHUB_ENV
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug -PversionCodeOverride=$VER_CODE -PversionNameOverride=$VER_NAME --no-daemon
 
-      - name: Prepare APK artifact
+      - name: Prepare APK and version.json
         run: |
           cp mobile/android/app/build/outputs/apk/debug/app-debug.apk SmartCane-Connect-Nhom1.2.apk
+          cat <<EOF > version.json
+          {
+            "versionCode": ${VER_CODE},
+            "versionName": "${VER_NAME}",
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/SmartCane-Connect-Nhom1.2.apk",
+            "notes": "Bản cập nhật tự động #${{ github.run_number }} (Smart Cane Connect — Nhóm 1.2)"
+          }
+          EOF
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -56,14 +68,14 @@ jobs:
           path: SmartCane-Connect-Nhom1.2.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Release (latest)
+      - name: Publish APK & version.json to GitHub Release (latest)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest SmartCane-Connect-Nhom1.2.apk --clobber
+            gh release upload latest SmartCane-Connect-Nhom1.2.apk version.json --clobber
           else
-            gh release create latest SmartCane-Connect-Nhom1.2.apk \
+            gh release create latest SmartCane-Connect-Nhom1.2.apk version.json \
               --title "Smart Cane Connect Pro — Latest APK" \
-              --notes "Bản cài đặt Android tự động build từ GitHub Actions (Nhóm 1.2)"
+              --notes "Tự động build & cập nhật OTA trong ứng dụng (Nhóm 1.2)"
           fi

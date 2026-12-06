@@ -900,6 +900,7 @@ function bindEvents() {
 
   // Settings tab
   $('btn-save-cfg').addEventListener('click', saveSettings);
+  $('btn-check-update').addEventListener('click', () => checkAppUpdates(true));
   $('cfg-tts').addEventListener('change', ev => {
     state.ttsEnabled = ev.target.checked;
     localStorage.setItem(STORAGE.tts, String(state.ttsEnabled));
@@ -941,9 +942,37 @@ function bindEvents() {
   }
 }
 
+async function initVersionAndOta() {
+  if (!isNative) {
+    $('app-version').textContent = 'Web';
+    return;
+  }
+  try {
+    const info = await VoiceAssistant.getAppVersion();
+    if (info?.versionName) {
+      $('app-version').textContent = `v${info.versionName}`;
+    }
+  } catch (_) {}
+  setTimeout(() => checkAppUpdates(false), 2500);
+}
+
+async function checkAppUpdates(manual) {
+  if (!isNative) {
+    if (manual) showToast('Cập nhật tự động chỉ dùng trên ứng dụng Android');
+    return;
+  }
+  if (manual) showToast('Đang kiểm tra bản cập nhật…');
+  try {
+    await VoiceAssistant.checkForUpdates({ manual });
+  } catch (_) {
+    if (manual) showToast('Không kiểm tra được cập nhật lúc này');
+  }
+}
+
 /* ================= INIT ================= */
 
 loadSettingsUI();
 bindEvents();
 setUiMode(state.uiMode);
 connectLive();
+initVersionAndOta();

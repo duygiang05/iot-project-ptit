@@ -15,14 +15,18 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
+import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -33,8 +37,21 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @CapacitorPlugin(
     name = "VoiceAssistant",
@@ -46,9 +63,16 @@ import java.util.Locale;
 public class VoiceAssistantPlugin extends Plugin {
     private static final String CHANNEL_ID = "smartcane_connect_alerts";
     private static final int NOTIFICATION_ID = 2001;
+    private static final String VERSION_JSON_URL =
+        "https://github.com/duygiang05/iot-project-ptit/releases/latest/download/version.json";
+    private static final String DEFAULT_APK_URL =
+        "https://github.com/duygiang05/iot-project-ptit/releases/latest/download/SmartCane-Connect-Nhom1.2.apk";
 
     private static volatile VoiceAssistantPlugin activeInstance;
     private static volatile boolean volumeKeyTriggerEnabled = false;
+
+    private final ExecutorService otaExecutor = Executors.newSingleThreadExecutor();
+    private volatile boolean otaBusy = false;
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -337,6 +361,181 @@ public class VoiceAssistantPlugin extends Plugin {
             res.put("versionCode", 1);
         }
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void checkForUpdates(PluginCall call) {
+        boolean manual = Boolean.TRUE.equals(call.getBoolean("manual", false));
+        if (otaBusy) {
+            JSObject busyRes = new JSObject();
+            busyRes.put("status", "busy");
+            call.resolve(busyRes);
+            return;
+        }
+        otaBusy = true;
+        otaExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                long currentCode = getCurrentVersionCode();
+                String currentName = getCurrentVersionName();
+
+                conn = openFollowingRedirects(VERSION_JSON_URL, 8000);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    if (manual) showToast("Chưa tìm thấy bản cập nhật mới.");
+                    JSObject res = new JSObject();
+                    res.put("updateAvailable", false);
+                    res.put("currentVersionName", currentName);
+                    res.put("currentVersionCode", currentCode);
+                    call.resolve(res);
+                    return;
+                }
+
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) sb.append(line);
+                }
+
+                JSONObject json = new JSONObject(sb.toString());
+                long remoteCode = json.optLong("versionCode", 0);
+                String remoteName = json.optString("versionName", "mới");
+                String apkUrl = json.optString("apkUrl", DEFAULT_APK_URL);
+                String notes = json.optString("notes", "Cập nhật tính năng và sửa lỗi mới nhất.");
+
+                boolean available = remoteCode > currentCode;
+                JSObject res = new JSObject();
+                res.put("updateAvailable", available);
+                res.put("currentVersionName", currentName);
+                res.put("currentVersionCode", currentCode);
+                res.put("remoteVersionName", remoteName);
+                res.put("remoteVersionCode", remoteCode);
+                call.resolve(res);
+
+                if (available) {
+                    getActivity().runOnUiThread(() -> showUpdateDialog(currentName, remoteName, notes, apkUrl));
+                } else if (manual) {
+                    showToast("Bạn đang dùng phiên bản mới nhất (v" + currentName + ").");
+                }
+            } catch (Exception ex) {
+                if (manual) showToast("Không kiểm tra được cập nhật lúc này.");
+                JSObject res = new JSObject();
+                res.put("updateAvailable", false);
+                call.resolve(res);
+            } finally {
+                if (conn != null) conn.disconnect();
+                otaBusy = false;
+            }
+        });
+    }
+
+    private long getCurrentVersionCode() {
+        try {
+            PackageInfo info = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
+        } catch (Exception ex) {
+            return 1L;
+        }
+    }
+
+    private String getCurrentVersionName() {
+        try {
+            PackageInfo info = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            return info.versionName != null ? info.versionName : "1.2.0";
+        } catch (Exception ex) {
+            return "1.2.0";
+        }
+    }
+
+    private void showUpdateDialog(String currentName, String remoteName, String notes, String apkUrl) {
+        if (getActivity() == null || getActivity().isFinishing() || getActivity().isDestroyed()) return;
+        new AlertDialog.Builder(getActivity())
+            .setTitle("Có bản cập nhật mới (v" + remoteName + ")")
+            .setMessage("Phiên bản hiện tại: v" + currentName + "\nPhiên bản mới: v" + remoteName + "\n\n" + notes + "\n\nTải và cập nhật ngay?")
+            .setPositiveButton("Cập nhật ngay", (d, w) -> downloadAndInstallApk(apkUrl))
+            .setNegativeButton("Để sau", null)
+            .show();
+    }
+
+    private void downloadAndInstallApk(String apkUrl) {
+        Context ctx = getContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            showToast("Hãy bật 'Cho phép từ nguồn này' cho Smart Cane rồi bấm Cập nhật lại.");
+            Intent intent = new Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + ctx.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+            return;
+        }
+        if (otaBusy) return;
+        otaBusy = true;
+        showToast("Đang tải bản cập nhật…");
+
+        otaExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = openFollowingRedirects(apkUrl, 20000);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    showToast("Tải bản cập nhật thất bại (HTTP " + code + ").");
+                    return;
+                }
+                File apkFile = new File(ctx.getCacheDir(), "smartcane-update.apk");
+                if (apkFile.exists()) apkFile.delete();
+                try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                     FileOutputStream out = new FileOutputStream(apkFile)) {
+                    byte[] buf = new byte[8192];
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                }
+                if (apkFile.length() < 100_000) {
+                    showToast("Tệp cập nhật không hợp lệ.");
+                    return;
+                }
+                Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apkFile);
+                Intent install = new Intent(Intent.ACTION_VIEW);
+                install.setDataAndType(uri, "application/vnd.android.package-archive");
+                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                getActivity().runOnUiThread(() -> ctx.startActivity(install));
+            } catch (Exception ex) {
+                showToast("Lỗi khi tải cập nhật.");
+            } finally {
+                if (conn != null) conn.disconnect();
+                otaBusy = false;
+            }
+        });
+    }
+
+    private static HttpURLConnection openFollowingRedirects(String targetUrl, int timeoutMs) throws Exception {
+        String current = targetUrl;
+        for (int i = 0; i < 6; i++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", "SmartCaneConnect-Android");
+            int status = conn.getResponseCode();
+            if (status == HttpURLConnection.HTTP_MOVED_PERM || status == HttpURLConnection.HTTP_MOVED_TEMP
+                    || status == HttpURLConnection.HTTP_SEE_OTHER || status == 307 || status == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isBlank()) throw new IllegalStateException("Empty redirect");
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IllegalStateException("Too many redirects");
+    }
+
+    private void showToast(String msg) {
+        if (getActivity() == null) return;
+        getActivity().runOnUiThread(() -> Toast.makeText(getContext(), msg, Toast.LENGTH_LONG).show());
     }
 
     private void emitState(String state, String message) {
