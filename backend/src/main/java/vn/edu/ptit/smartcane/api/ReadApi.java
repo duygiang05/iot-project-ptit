@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +22,7 @@ import vn.edu.ptit.smartcane.model.IncidentRecord;
 import vn.edu.ptit.smartcane.model.TelemetryRecord;
 import vn.edu.ptit.smartcane.repo.IncidentRepository;
 import vn.edu.ptit.smartcane.repo.TelemetryRepository;
+import vn.edu.ptit.smartcane.service.PhoneLocationService;
 
 @RestController
 @RequestMapping("/api/devices")
@@ -31,10 +33,17 @@ public class ReadApi {
 
     private final TelemetryRepository telemetry;
     private final IncidentRepository incidents;
+    private final PhoneLocationService phoneLocation;
 
     public ReadApi(TelemetryRepository telemetry, IncidentRepository incidents) {
+        this(telemetry, incidents, null);
+    }
+
+    @Autowired
+    public ReadApi(TelemetryRepository telemetry, IncidentRepository incidents, PhoneLocationService phoneLocation) {
         this.telemetry = telemetry;
         this.incidents = incidents;
+        this.phoneLocation = phoneLocation;
     }
 
     // Return a single object (not a one-element array) or HTTP 404.
@@ -88,6 +97,20 @@ public class ReadApi {
 
     @GetMapping("/{id}/location/latest")
     public Map<String, Object> latestLocation(@PathVariable String id) {
+        if (phoneLocation != null) {
+            PhoneLocationService.Fix fix = phoneLocation.getFresh(id);
+            if (fix != null) {
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("device_id", id);
+                result.put("source", "PHONE_GPS");
+                result.put("latitude", fix.latitude());
+                result.put("longitude", fix.longitude());
+                result.put("location_timestamp", fix.measuredAt());
+                result.put("age_ms", Math.max(0, Duration.between(fix.measuredAt(), Instant.now()).toMillis()));
+                result.put("accuracy_m", fix.accuracyM());
+                return result;
+            }
+        }
         List<TelemetryRecord> rows = telemetry.findBestLocation(
                 id, PageRequest.of(0, 1));
         Map<String, Object> result = new LinkedHashMap<>();

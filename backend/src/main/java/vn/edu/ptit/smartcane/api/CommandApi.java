@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.integration.mqtt.outbound.MqttPahoMessageHandler;
@@ -22,11 +23,14 @@ import org.springframework.web.server.ResponseStatusException;
 import vn.edu.ptit.smartcane.model.DeviceCommandRecord;
 import vn.edu.ptit.smartcane.model.IncidentAckRecord;
 import vn.edu.ptit.smartcane.model.IncidentRecord;
+import vn.edu.ptit.smartcane.model.TelemetryRecord;
 import vn.edu.ptit.smartcane.realtime.RealtimeHub;
 import vn.edu.ptit.smartcane.realtime.RealtimeSaved;
 import vn.edu.ptit.smartcane.repo.DeviceCommandRepository;
 import vn.edu.ptit.smartcane.repo.IncidentAckRepository;
 import vn.edu.ptit.smartcane.repo.IncidentRepository;
+import vn.edu.ptit.smartcane.service.GeofenceService;
+import vn.edu.ptit.smartcane.service.PhoneLocationService;
 
 @RestController
 @RequestMapping("/api/devices")
@@ -42,6 +46,8 @@ public class CommandApi {
     private final DeviceCommandRepository commands;
     private final ApplicationEventPublisher publisher;
     private final RealtimeHub realtimeHub;
+    private final PhoneLocationService phoneLocation;
+    private final GeofenceService geofenceService;
 
     public CommandApi(
             MqttPahoMessageHandler mqtt,
@@ -51,6 +57,20 @@ public class CommandApi {
             DeviceCommandRepository commands,
             ApplicationEventPublisher publisher,
             RealtimeHub realtimeHub) {
+        this(mqtt, json, incidents, acknowledgments, commands, publisher, realtimeHub, null, null);
+    }
+
+    @Autowired
+    public CommandApi(
+            MqttPahoMessageHandler mqtt,
+            ObjectMapper json,
+            IncidentRepository incidents,
+            IncidentAckRepository acknowledgments,
+            DeviceCommandRepository commands,
+            ApplicationEventPublisher publisher,
+            RealtimeHub realtimeHub,
+            PhoneLocationService phoneLocation,
+            GeofenceService geofenceService) {
         this.mqtt = mqtt;
         this.json = json;
         this.incidents = incidents;
@@ -58,6 +78,8 @@ public class CommandApi {
         this.commands = commands;
         this.publisher = publisher;
         this.realtimeHub = realtimeHub;
+        this.phoneLocation = phoneLocation;
+        this.geofenceService = geofenceService;
     }
 
     public record FindCaneRequest(Integer duration_s) {}
@@ -65,6 +87,7 @@ public class CommandApi {
     public record LedRequest(String led) {}
     public record ReassureRequest(String event_id) {}
     public record TriggerSosRequest(Double latitude, Double longitude) {}
+    public record PhoneLocationRequest(Double latitude, Double longitude, Double accuracy_m) {}
 
     private void validateDeviceId(String id) {
         if (id == null || !id.matches(DEVICE_ID_REGEX)) {
@@ -206,6 +229,37 @@ public class CommandApi {
                 "command_id", commandId, "acknowledged_at", now.toString());
     }
 
+    @PostMapping("/{id}/location/phone")
+    @Transactional
+    public Map<String, Object> updatePhoneLocation(
+            @PathVariable String id,
+            @RequestBody PhoneLocationRequest req) {
+        validateDeviceId(id);
+        if (phoneLocation == null || req == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid location payload");
+        }
+        PhoneLocationService.Fix fix = phoneLocation.update(id, req.latitude(), req.longitude(), req.accuracy_m());
+        if (geofenceService != null) {
+            TelemetryRecord synthetic = new TelemetryRecord(id, fix.measuredAt());
+            synthetic.latitude = fix.latitude();
+            synthetic.longitude = fix.longitude();
+            synthetic.locationAccuracyM = fix.accuracyM();
+            synthetic.locationTimestamp = fix.measuredAt();
+            synthetic.locationSource = "PHONE_GPS";
+            synthetic.simulated = false;
+            geofenceService.evaluate(synthetic);
+        }
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("device_id", id);
+        event.put("source", "PHONE_GPS");
+        event.put("latitude", fix.latitude());
+        event.put("longitude", fix.longitude());
+        event.put("accuracy_m", fix.accuracyM());
+        event.put("location_timestamp", fix.measuredAt().toString());
+        realtimeHub.broadcast(id, "location", event);
+        return event;
+    }
+
     @PostMapping("/{id}/commands/trigger-sos")
     @Transactional
     public Map<String, Object> triggerVoiceSos(
@@ -217,12 +271,20 @@ public class CommandApi {
         IncidentRecord incident = new IncidentRecord(eventId, id, "SOS", now);
         incident.schemaVersion = 5;
         incident.simulated = false;
-        if (req != null && req.latitude() != null && req.longitude() != null
-                && Double.isFinite(req.latitude()) && Double.isFinite(req.longitude())) {
-            incident.latitude = req.latitude();
-            incident.longitude = req.longitude();
-            incident.gpsValid = true;
-            incident.locationSource = "GNSS";
+        Double lat = (req != null) ? req.latitude() : null;
+        Double lon = (req != null) ? req.longitude() : null;
+        if ((lat == null || lon == null) && phoneLocation != null) {
+            PhoneLocationService.Fix cached = phoneLocation.getFresh(id);
+            if (cached != null) {
+                lat = cached.latitude();
+                lon = cached.longitude();
+            }
+        }
+        if (lat != null && lon != null && Double.isFinite(lat) && Double.isFinite(lon)) {
+            incident.latitude = lat;
+            incident.longitude = lon;
+            incident.gpsValid = false;
+            incident.locationSource = "PHONE_GPS";
             incident.locationTimestamp = now;
         } else {
             incident.gpsValid = false;

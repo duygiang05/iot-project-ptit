@@ -23,7 +23,7 @@ import vn.edu.ptit.smartcane.repo.DeviceRepository;
 @Service
 public class MessageService {
  private static final Set<String> EVENT_TYPES=Set.of("SOS","CANE_FALL_SUSPECTED","CANE_FALL_ALERT","CANCEL","GEOFENCE_ALERT");
- private static final Set<String> LOCATION_SOURCES=Set.of("GNSS","WIFI","LAST_KNOWN","NONE");
+ private static final Set<String> LOCATION_SOURCES=Set.of("GNSS","WIFI","LAST_KNOWN","NONE","PHONE_GPS");
  private static final Set<String> NETWORK_TYPES=Set.of("WIFI","LTE","NONE","UNKNOWN");
  private static final Set<String> VOICE_STATES=Set.of("IDLE","PLAYING","UNAVAILABLE","ERROR");
  private static final Set<String> CANE_MODES=Set.of("OUTDOOR","INDOOR","SILENT");
@@ -33,13 +33,20 @@ public class MessageService {
  private final ApplicationEventPublisher publisher;
  private final DeviceRepository devices;
  private final boolean securityEnabled;
+ private final PhoneLocationService phoneLocation;
  public MessageService(TelemetryRepository t,IncidentRepository i,ObjectMapper j,ApplicationEventPublisher p){
-   this(t,i,j,p,null,false);
+   this(t,i,j,p,null,false,null);
+ }
+ public MessageService(TelemetryRepository t,IncidentRepository i,ObjectMapper j,ApplicationEventPublisher p,
+     DeviceRepository devices,boolean securityEnabled){
+   this(t,i,j,p,devices,securityEnabled,null);
  }
  @Autowired
  public MessageService(TelemetryRepository t,IncidentRepository i,ObjectMapper j,ApplicationEventPublisher p,
-     DeviceRepository devices,@Value("${smartcane.security.enabled:false}") boolean securityEnabled){
+     DeviceRepository devices,@Value("${smartcane.security.enabled:false}") boolean securityEnabled,
+     PhoneLocationService phoneLocation){
    telemetry=t;incidents=i;json=j;publisher=p;this.devices=devices;this.securityEnabled=securityEnabled;
+   this.phoneLocation=phoneLocation;
  }
  static String stringRequired(JsonNode node,String key){
    JsonNode v=node.get(key);
@@ -142,6 +149,16 @@ public class MessageService {
    t.batteryPercent=boundedInt(n,"battery_percent",0,100);
    validateLocation(t.locationSource,t.gpsValid,t.latitude,t.longitude,t.locationTimestamp);
    if(t.locationSource==null)t.locationSource=Boolean.TRUE.equals(t.gpsValid)?"GNSS":"NONE";
+   if(phoneLocation!=null){
+     PhoneLocationService.Fix pFix=phoneLocation.getFresh(id);
+     if(pFix!=null){
+       t.latitude=pFix.latitude();
+       t.longitude=pFix.longitude();
+       t.locationAccuracyM=pFix.accuracyM();
+       t.locationTimestamp=pFix.measuredAt();
+       t.locationSource="PHONE_GPS";
+     }
+   }
    // V5 QoS duplicates and delayed frames from the same boot cannot replace
    // current sensor/location state. Legacy V4 has no sequence to compare.
    if(t.bootId!=null && t.seq!=null){
@@ -173,6 +190,15 @@ public class MessageService {
    e.payloadHash=hash;
    validateLocation(e.locationSource,e.gpsValid,e.latitude,e.longitude,e.locationTimestamp);
    if(e.locationSource==null)e.locationSource=Boolean.TRUE.equals(e.gpsValid)?"GNSS":"NONE";
+   if(phoneLocation!=null){
+     PhoneLocationService.Fix pFix=phoneLocation.getFresh(id);
+     if(pFix!=null){
+       e.latitude=pFix.latitude();
+       e.longitude=pFix.longitude();
+       e.locationTimestamp=pFix.measuredAt();
+       e.locationSource="PHONE_GPS";
+     }
+   }
    incidents.save(e);
    publisher.publishEvent(new RealtimeSaved(id,"incident",e));
    publisher.publishEvent(new EventStored(id,eventId));

@@ -70,7 +70,8 @@ public class TelegramNotificationService {
                 .append("\nThời gian: ").append(DateTimeFormatter.ISO_INSTANT.format(occurredAt)).append(" (UTC)")
                 .append("\n\n").append(instruction);
 
-        if (Boolean.TRUE.equals(event.gpsValid) && event.latitude != null && event.longitude != null) {
+        if ((Boolean.TRUE.equals(event.gpsValid) || "PHONE_GPS".equals(event.locationSource))
+                && event.latitude != null && event.longitude != null) {
             message.append(String.format(Locale.ROOT,
                     "\n\n📍 Vị trí: https://maps.google.com/?q=%.6f,%.6f",
                     event.latitude, event.longitude));

@@ -44,7 +44,8 @@ public class GeofenceService {
         GeofenceRecord fence = fences.findById(row.deviceId).orElse(null);
         if (fence == null || !Boolean.TRUE.equals(fence.enabled) || row.latitude == null || row.longitude == null)
             return;
-        if (!"GNSS".equals(row.locationSource) && !"WIFI".equals(row.locationSource)) return;
+        if (!"GNSS".equals(row.locationSource) && !"WIFI".equals(row.locationSource)
+                && !"PHONE_GPS".equals(row.locationSource)) return;
         Instant measuredAt = row.locationTimestamp != null ? row.locationTimestamp : row.deviceTimestamp != null
                 ? row.deviceTimestamp : row.receivedAt;
         if (measuredAt == null || measuredAt.isAfter(Instant.now().plusSeconds(10)) ||

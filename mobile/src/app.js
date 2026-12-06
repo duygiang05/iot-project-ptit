@@ -33,6 +33,8 @@ const state = {
   lastProactiveAlert: {},
   sse: null,
   pollTimer: null,
+  geoTimer: null,
+  phoneFix: null,
   toastTimer: null,
   map: null,
   caneMarker: null,
@@ -427,12 +429,12 @@ function renderTelemetry(raw) {
   if (raw.caneMode) updateModeUI(raw.caneMode);
   if (raw.ledMode) updateLedUI(raw.ledMode);
 
-  if (raw.latitude != null && raw.longitude != null && raw.gpsValid) {
+  if (raw.latitude != null && raw.longitude != null && !state.phoneFix) {
     state.location = {
       latitude: raw.latitude,
       longitude: raw.longitude,
       accuracy_m: raw.locationAccuracyM || 15,
-      source: 'GNSS',
+      source: raw.locationSource || 'GNSS',
       location_timestamp: raw.receivedAt || new Date().toISOString()
     };
     updateMapMarker();
@@ -515,6 +517,15 @@ function connectLive() {
     });
     es.addEventListener('incident', ev => {
       try { handleIncomingIncident(JSON.parse(ev.data), true); } catch (_) {}
+    });
+    es.addEventListener('location', ev => {
+      try {
+        const loc = JSON.parse(ev.data);
+        if (loc && loc.latitude != null && loc.longitude != null) {
+          state.location = loc;
+          updateMapMarker();
+        }
+      } catch (_) {}
     });
     es.addEventListener('reassurance', () => handleReassuranceEvent());
     es.onerror = () => { /* EventSource reconnects automatically; poll keeps state fresh */ };
@@ -668,27 +679,58 @@ async function loadGeofence() {
   }
 }
 
+async function syncPhoneLocation() {
+  if (document.hidden) return;
+  try {
+    const pos = await Geolocation.getCurrentPosition({
+      enableHighAccuracy: true,
+      timeout: 6000,
+      maximumAge: 4000
+    });
+    const fix = {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      accuracy_m: pos.coords.accuracy || 15,
+      source: 'PHONE_GPS',
+      location_timestamp: new Date(pos.timestamp || Date.now()).toISOString()
+    };
+    state.phoneFix = fix;
+    state.location = fix;
+    updateMapMarker();
+    if (state.server) {
+      const id = encodeURIComponent(state.deviceId);
+      api(`/api/devices/${id}/location/phone`, 'POST', {
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        accuracy_m: fix.accuracy_m
+      }).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+async function startPhoneLocationTracking() {
+  try {
+    if (isNative) {
+      await Geolocation.requestPermissions();
+    }
+  } catch (_) {}
+  await syncPhoneLocation();
+  clearInterval(state.geoTimer);
+  state.geoTimer = setInterval(syncPhoneLocation, 5000);
+}
+
 async function setFenceCenterHere() {
+  await syncPhoneLocation();
   if (state.location?.latitude != null && state.location?.longitude != null) {
     state.fenceDraft.lat = state.location.latitude;
     state.fenceDraft.lon = state.location.longitude;
     ensureMap();
     state.map.setView([state.fenceDraft.lat, state.fenceDraft.lon], 16);
     drawFenceCircle();
-    showToast('Đã lấy vị trí gậy làm tâm vùng');
+    showToast('Đã lấy vị trí hiện tại làm tâm vùng');
     return;
   }
-  try {
-    const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 8000 });
-    state.fenceDraft.lat = pos.coords.latitude;
-    state.fenceDraft.lon = pos.coords.longitude;
-    ensureMap();
-    state.map.setView([state.fenceDraft.lat, state.fenceDraft.lon], 16);
-    drawFenceCircle();
-    showToast('Đã lấy vị trí điện thoại làm tâm vùng');
-  } catch (_) {
-    showToast('Chưa lấy được vị trí hiện tại — hãy chạm lên bản đồ');
-  }
+  showToast('Chưa lấy được vị trí — hãy chạm lên bản đồ');
 }
 
 async function saveGeofence() {
@@ -975,4 +1017,5 @@ loadSettingsUI();
 bindEvents();
 setUiMode(state.uiMode);
 connectLive();
+startPhoneLocationTracking();
 initVersionAndOta();
