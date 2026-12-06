@@ -1,5 +1,25 @@
 # Deployment runbook — template, not a deployed service
 
+## Final local REAL demo (separate from legacy loopback broker)
+
+Use only a private, permitted Wi-Fi/hotspot shared by the laptop and the existing ESP32. Keep PostgreSQL and HTTP API bound to loopback. Do not change firewall rules automatically; ask the responsible network administrator if local policy blocks the explicit port. MQTT on this test LAN is not TLS and must not be exposed to the Internet.
+
+```powershell
+cd D:\IOT-PROJECT
+New-Item -ItemType Directory -Force tests/.state/mqtt-demo | Out-Null
+# Each command prompts interactively; never put a password on the command line or in Git.
+docker run --rm -it --mount "type=bind,source=$PWD\tests\.state\mqtt-demo,target=/mosquitto/config" eclipse-mosquitto:2 mosquitto_passwd -c /mosquitto/config/passwords backend
+docker run --rm -it --mount "type=bind,source=$PWD\tests\.state\mqtt-demo,target=/mosquitto/config" eclipse-mosquitto:2 mosquitto_passwd /mosquitto/config/passwords cane-connect-01
+docker run --rm -it --mount "type=bind,source=$PWD\tests\.state\mqtt-demo,target=/mosquitto/config" eclipse-mosquitto:2 mosquitto_passwd /mosquitto/config/passwords acl-negative-test
+$env:DEMO_LAN_IP = 'REPLACE_WITH_LAPTOP_WIFI_IPV4'
+docker compose -f infra/compose.demo-lan.yaml config --quiet
+docker compose -f infra/compose.demo-lan.yaml up -d broker
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/Provision-RealDemoDevice.ps1 -OwnerLogin 'REPLACE_WITH_DEMO_LOGIN'
+```
+
+The broker binds only `${DEMO_LAN_IP}:1884`, rejects anonymous clients, and reads the checked-in ACL. The device user can publish only `cane-connect-01` telemetry/events/status/command-acks and subscribe only its commands/event-acks. Test a cross-device publish/subscribe with `acl-negative-test` before physical use. Store passwords in `tests/.state/mqtt-demo/passwords` and private `WifiSecrets.h`; both are ignored. Pass the backend account/secret via local process environment or launcher REAL parameters. Never point the provisioning script at the original `smartcane` DB. The REAL launcher refuses to reuse an already-running backend whose broker mode it cannot verify. Stop only the project demo process after verifying its PID, then restart in REAL mode.
+On Windows Docker Desktop, `mosquitto_passwd` can create the mounted password file as root with mode `600`, which makes Mosquitto's non-root runtime unable to read it. If the broker log says `Unable to open pwfile`, set the file owner/group and read permissions so the Mosquitto runtime can read it while other local users cannot, then restart this broker. The disposable loopback test used mode `644` only on random, test-only password hashes inside the Git-ignored folder. The ACL test in `tests/v5_broker_acl_e2e.py` uses these disposable credentials in `tests/.state/mqtt-demo/test-credentials.json`; regenerate private credentials with restricted permissions before connecting a physical cane. A pass on `127.0.0.1:1884` proves authentication/ACL behavior, not Wi-Fi LAN reachability.
+
 ## Local software verification
 
 1. Use `.env.example` to create an untracked `.env` with local test values. Keep existing `.env` and database volumes untouched.

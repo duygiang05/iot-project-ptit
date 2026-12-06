@@ -30,6 +30,14 @@ def main():
             time.sleep(0.25)
         error = cdp.eval("document.querySelector('#login-error').textContent")
         assert not cdp.eval("document.querySelector('#shell').hidden"), f"phone login failed: {error}"
+        # The isolated demo account can own both SIM and REAL devices. Select
+        # the synthetic device explicitly instead of relying on API ordering.
+        assert cdp.eval("Array.from(document.querySelector('#device-select').options).some(option => option.value === 'cane-connect-sim-01')")
+        assert cdp.eval("Array.from(document.querySelector('#device-select').options).some(option => option.value === 'cane-connect-01')")
+        cdp.eval("document.querySelector('#device-select').value='cane-connect-sim-01'; document.querySelector('#device-select').dispatchEvent(new Event('change'))")
+        deadline = time.monotonic() + 12
+        while cdp.eval("document.querySelector('#sim-badge').hidden") and time.monotonic() < deadline:
+            time.sleep(0.25)
         assert cdp.eval("document.querySelector('#sim-badge').hidden === false")
         while cdp.eval("document.querySelector('#global-status').textContent.includes('Đang tải')") and time.monotonic() < deadline:
             time.sleep(0.25)
@@ -51,8 +59,14 @@ def main():
                 (ROOT / f"tests/.state/phone-{screen}.png").write_bytes(base64.b64decode(screenshot["data"]))
         assert all(results.values()), results
         cdp.eval("document.querySelector('nav [data-screen=overview]').click()")
+        cdp.eval("document.querySelector('#logout-button').click()")
+        deadline = time.monotonic() + 10
+        while not cdp.eval("document.querySelector('#shell').hidden") and time.monotonic() < deadline:
+            time.sleep(0.25)
+        assert cdp.eval("document.querySelector('#shell').hidden"), "logout did not hide the private screens"
         print(json.dumps({"result": "PASS", "phone_webview_login": True,
-                          "simulator_badge": True, "screens": results, "screenshots_saved": True}))
+                          "simulator_badge": True, "real_and_sim_visible": True,
+                          "logout": True, "screens": results, "screenshots_saved": True}))
     finally:
         cdp.ws.close()
 

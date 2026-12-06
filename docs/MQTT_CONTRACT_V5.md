@@ -16,3 +16,6 @@ See `tests/v5.telemetry.json` and `tests/v5.event.json` for fixtures. V5 adds `s
 An MQTT QoS1 PUBACK only confirms broker receipt. Device may remove a pending event only after `event-acks` JSON with matching device/event and `status=STORED`. Retrying must use the original ID and location snapshot. CAREGIVER_ACK is distinct from CANCEL_SOS and from physical playback confirmation. The existing firmware string `CANCEL_SOS` path remains legacy only for `cane-01`.
 
 The current backend processes telemetry/events but the full event-acks/commands lifecycle is still tracked in `IMPLEMENTATION_STATUS.md`. This document states the target contract and which portions were tested are recorded there.
+# Final local REAL identity
+
+REAL firmware topics are `smartcane/cane-connect-01/{telemetry,events,status,event-acks,commands,command-acks}`; simulator remains `cane-connect-sim-01` and V4/mock firmware remains `cane-01`. REAL events and command/application ACK use QoS 1. The LAN demo broker is separate from loopback dev broker and requires password/ACL; see `infra/compose.demo-lan.yaml`. REAL reports `voice_status=UNAVAILABLE` for caregiver command ACK because the existing cane has no speaker. Plain `CANCEL_SOS` command is legacy V4 only; local cancellation on the cane remains independent.

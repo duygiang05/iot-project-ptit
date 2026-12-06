@@ -1,5 +1,19 @@
 # Smart Cane Connect Pro — implementation status
 
+## F0–F8 update, 2026-12-06 (new task replaces conflicting purchase/VPS scope)
+
+Initial branch/commit: `final/connect-pro` / `922dd84c`. No push, original database migration, volume deletion or board upload. Current state: **PARTIAL — local SIM demo and REAL software path tested; physical cane not verified**. Detailed gate and limitations: [FINAL_ACCEPTANCE.md](FINAL_ACCEPTANCE.md). Commands and demo flow: [FINAL_DEMO_QUICKSTART.md](FINAL_DEMO_QUICKSTART.md). Current evidence: `tests/results/final_completion_20261206T080713Z.json`, `tests/results/software-20261206T080144Z.json` (25/25); backend unit suite 42/42. Earlier M0–M10 entries below remain historical.
+
+- **F0:** Docker Engine recovered. Isolated DB `smartcane_v5_agent_20261205`, loopback broker, new backend JAR and Android APK ran. `Start-LocalDemo.ps1 -Mode SIM` exit 0; 25/25 software checks including auth, MQTT→DB→SOS/ACK, push-token fake-provider and sequence E2E passed. `v5_phone_smoke` passed login, SIM badge, five screens and logout on USB phone; `v5_phone_sos_demo` got a synthetic STORED ACK. After the phone was unlocked, `python -m tests.v5_phone_sos_ack_e2e` exited 0: a new synthetic SOS appeared in Android incident detail, caregiver ACK was saved and command ACK `APPLIED` appeared. Earlier attempts exposed a stale detail-panel test assumption; the smoke test now reloads the detail until ACK is visible. This verifies the local SIM path only.
+- **F1:** REAL firmware environment/ID/topics/NVS namespace, guarded legacy cancel, separate authenticated broker/ACL, idempotent provisioning and REAL launcher exist. V4, mock and REAL compiled. Provisioning on isolated DB passed; the Android selector displayed distinct REAL and SIM devices. Broker ACL test passed with random test accounts on `127.0.0.1:1884`: anonymous and cross-device accesses denied. Actual Wi-Fi LAN reachability and board connection remain untested.
+- **F2:** Board and source of power have not been reviewed with responsible person; physical telemetry/sensors/GNSS/cane SOS not tested. Added GNSS UTC timestamp output when the receiver supplies valid date/time; no physical timestamp validation.
+- **F3:** Existing SOS ACK pipeline preserved. App foreground polling seeds historical events then announces only new SOS/fall incidents; command wording distinguishes receipt from voice. REAL command and reconnect remain unverified.
+- **F4:** Separate memory-only 45 s phone reference API with explicit bearer auth, REAL registry, OWNER write and granted read, validation, order/rate checks; unit/controller tests pass. Live API E2E passed with synthetic `0,0` position: anonymous 401, no consent 400, REAL PUT/GET 200, SIM 404, revoke 204. Capacitor Geolocation 8.2.6, consent button, one-shot fix, revoke and source marker added. Actual phone location was not requested or shared; handset map/expiry remains pending.
+- **F5:** Existing FCM integration kept; credentials absent, real push not verified.
+- **F6:** Opt-in foreground Web Speech TTS for new incidents only; Android handset speech not yet verified. STT deferred.
+- **F7:** Aggregate 25/25 software checks passed; new API and broker ACL E2E passed separately. APK installed with `adb install -r` after user consent and tested on the connected phone. The matrix records physical, Firebase, TTS and handset location cases as blocked or not run.
+- **F8:** Acceptance, quickstart and status now reflect measured local checks. Original `smartcane` DB was queried read-only and still contained 50,267 telemetry and 319 incident rows, matching the prior baseline. Physical results must be appended after supervised trial.
+
 Updated 2026-12-06 (Asia/Saigon). Branch `final/connect-pro`, baseline HEAD `081f1176`. `PASS` means the listed test ran successfully; `PARTIAL` means the milestone gate is not met. No Git push, DB deletion or real notification was performed.
 
 ## M0 — Baseline and regression

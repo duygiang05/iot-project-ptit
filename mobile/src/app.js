@@ -1,11 +1,13 @@
 /* Capacitor shell: local assets, authenticated REST, no personal data in persistent storage. */
 import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
+import { Geolocation } from '@capacitor/geolocation';
 const $ = id => document.getElementById(id);
 const app = {
   base: '', access: null, refresh: null, user: null, devices: [], device: null,
-  pollTimer: null, map: null, marker: null, accuracy: null, path: null, fenceVersion: 0,
-  installationId: null, pushListenersReady: false, pushRegistered: false, pendingOpen: null
+  pollTimer: null, map: null, marker: null, markerIsPhone: false, accuracy: null, path: null, fenceVersion: 0,
+  installationId: null, pushListenersReady: false, pushRegistered: false, pendingOpen: null,
+  generation: 0, pollBusy: false, seenIncidents: new Map(), ttsEnabled: false
 };
 
 function message(text, error = false) {
@@ -91,6 +93,12 @@ async function login() {
 
 async function logout(callServer = true) {
   const oldAccess = app.access;
+  const oldDevice = app.device;
+  app.generation++;
+  if (callServer && oldAccess && oldDevice?.type === 'REAL' && oldDevice.role === 'OWNER') {
+    try { await rawRequest(`/api/devices/${encodeURIComponent(oldDevice.deviceId)}/phone-reference`, 'DELETE', undefined, oldAccess); }
+    catch (_) { /* server TTL still expires the reference */ }
+  }
   const hadNativePushRegistration = app.pushRegistered;
   if (callServer && oldAccess && app.installationId && app.pushRegistered) {
     try { await rawRequest(`/api/me/installations/${app.installationId}/push-token`, 'DELETE', undefined, oldAccess); }
@@ -99,6 +107,10 @@ async function logout(callServer = true) {
   app.access = app.refresh = null;
   app.device = app.user = null;
   app.devices = [];
+  app.seenIncidents.clear();
+  app.ttsEnabled = false;
+  $('tts-enable').checked = false;
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   if (app.pollTimer) clearInterval(app.pollTimer);
   app.pollTimer = null;
   if (callServer && oldAccess) {
@@ -113,6 +125,7 @@ async function logout(callServer = true) {
   if (app.accuracy && app.map) app.map.removeLayer(app.accuracy);
   if (app.path && app.map) app.map.removeLayer(app.path);
   app.marker = app.accuracy = app.path = null;
+  app.markerIsPhone = false;
   app.pushRegistered = false;
   if (Capacitor.isNativePlatform() && hadNativePushRegistration) {
     try { await PushNotifications.unregister(); } catch (_) { /* native service may be unavailable */ }
@@ -132,10 +145,14 @@ function renderDevices() {
   $('device-name').textContent = app.device.displayName;
   $('sim-badge').hidden = app.device.type !== 'SIM';
   $('fence-save').disabled = app.device.role !== 'OWNER';
+  $('phone-reference-controls').hidden = app.device.type !== 'REAL';
+  $('phone-share').disabled = app.device.type !== 'REAL' || app.device.role !== 'OWNER';
+  $('phone-revoke').disabled = app.device.type !== 'REAL' || app.device.role !== 'OWNER';
 }
 
 async function poll() {
-  if (!app.device || !app.access) return;
+  if (!app.device || !app.access || app.pollBusy) return;
+  app.pollBusy = true;
   const id = encodeURIComponent(app.device.deviceId);
   try {
     const status = await api(`/api/devices/${id}/status`);
@@ -152,7 +169,28 @@ async function poll() {
     } catch (error) { if (error.status !== 404) throw error; }
     message(status.online ? 'Dữ liệu mới' : 'Thiết bị chưa gửi dữ liệu mới');
     if (!$('map-screen').hidden) await loadLocation();
+    try { await checkNewIncidents(id); } catch (_) { /* overview remains usable if incident polling fails */ }
   } catch (error) { message(error.status === 403 ? 'Không có quyền xem thiết bị.' : 'Không lấy được dữ liệu từ máy chủ.', true); }
+  finally { app.pollBusy = false; }
+}
+
+async function checkNewIncidents(id) {
+  const rows = await api(`/api/devices/${id}/incidents?limit=10`);
+  if (!app.device || encodeURIComponent(app.device.deviceId) !== id) return;
+  const current = new Set(rows.map(row => row.eventId));
+  const known = app.seenIncidents.get(id);
+  app.seenIncidents.set(id, current);
+  if (!known) return; // First read is history, never a new alert.
+  const fresh = rows.filter(row => !known.has(row.eventId) && ['SOS', 'CANE_FALL_ALERT'].includes(row.type));
+  if (!fresh.length) return;
+  const latest = fresh[0];
+  const note = `${latest.type === 'SOS' ? 'SOS' : 'Cảnh báo ngã'} mới từ ${app.device.displayName}. Mở mục SOS để xem và xác nhận.`;
+  message(note, true);
+  if (app.ttsEnabled && 'speechSynthesis' in window) {
+    const utterance = new SpeechSynthesisUtterance(note);
+    utterance.lang = 'vi-VN';
+    window.speechSynthesis.speak(utterance);
+  }
 }
 
 function ensureMap() {
@@ -168,22 +206,82 @@ async function loadLocation() {
   if (!app.map) { $('location-note').textContent = 'Không tải được thư viện bản đồ.'; return; }
   const id = encodeURIComponent(app.device.deviceId);
   try {
-    const loc = await api(`/api/devices/${id}/location/latest`);
+    const cane = await api(`/api/devices/${id}/location/latest`);
+    if (!app.device || encodeURIComponent(app.device.deviceId) !== id) return;
+    let loc = cane;
+    if (app.device.type === 'REAL' && !['GNSS', 'WIFI'].includes(cane.source)) {
+      const reference = await api(`/api/devices/${id}/phone-reference`);
+      if (!app.device || encodeURIComponent(app.device.deviceId) !== id) return;
+      if (reference?.source === 'PHONE_LOCATION') {
+        loc = { ...reference, location_timestamp: reference.measured_at };
+      }
+    }
     if (loc.source === 'NONE' || loc.latitude == null || loc.longitude == null) {
       $('location-note').textContent = 'Chưa có vị trí sử dụng được.';
       if (app.marker) app.map.removeLayer(app.marker);
       if (app.accuracy) app.map.removeLayer(app.accuracy);
       app.marker = app.accuracy = null;
+      app.markerIsPhone = false;
       return;
     }
-    $('location-note').textContent = `${loc.source}${loc.source === 'LAST_KNOWN' ? ' (vị trí cũ)' : ''} · ${formatTime(loc.location_timestamp)}${loc.accuracy_m == null ? '' : ` · sai số ước lượng ${Math.round(loc.accuracy_m)} m`}`;
+    $('location-note').textContent = `${loc.source}${loc.source === 'LAST_KNOWN' ? ' (vị trí cũ)' : loc.source === 'PHONE_LOCATION' ? ' (tham chiếu điện thoại, không phải GPS gậy)' : ''} · ${formatTime(loc.location_timestamp)}${loc.accuracy_m == null ? '' : ` · bán kính ước lượng ${Math.round(loc.accuracy_m)} m`}`;
     const point = [loc.latitude, loc.longitude];
-    if (!app.marker) app.marker = L.marker(point).addTo(app.map);
-    else app.marker.setLatLng(point);
+    const isPhone = loc.source === 'PHONE_LOCATION';
+    if (!app.marker || app.markerIsPhone !== isPhone) {
+      if (app.marker) app.map.removeLayer(app.marker);
+      app.marker = isPhone ? L.circleMarker(point, { radius: 10, color: '#e9a64c', fillOpacity: 0.85 }).addTo(app.map)
+        : L.marker(point).addTo(app.map);
+      app.markerIsPhone = isPhone;
+    } else app.marker.setLatLng(point);
     if (app.accuracy) app.map.removeLayer(app.accuracy);
-    app.accuracy = loc.accuracy_m == null ? null : L.circle(point, { radius: loc.accuracy_m, color: '#61cddd' }).addTo(app.map);
+    app.accuracy = loc.accuracy_m == null ? null : L.circle(point, { radius: loc.accuracy_m, color: loc.source === 'PHONE_LOCATION' ? '#e9a64c' : '#61cddd' }).addTo(app.map);
     app.map.setView(point, 15);
-  } catch (error) { $('location-note').textContent = 'Không lấy được vị trí.'; }
+  } catch (error) {
+    $('location-note').textContent = 'Không lấy được vị trí hiện tại; đã ẩn dấu vị trí cũ.';
+    if (app.marker) app.map.removeLayer(app.marker);
+    if (app.accuracy) app.map.removeLayer(app.accuracy);
+    app.marker = app.accuracy = null;
+    app.markerIsPhone = false;
+  }
+}
+
+async function sharePhoneReference() {
+  const selected = app.device;
+  if (!selected || selected.type !== 'REAL' || selected.role !== 'OWNER') return;
+  if (!confirm('Bạn đang ở cạnh gậy và đồng ý chia sẻ vị trí điện thoại một lần trong tối đa 45 giây?')) return;
+  const generation = app.generation;
+  $('phone-share').disabled = true;
+  $('phone-reference-state').textContent = 'Đang xin quyền và lấy vị trí…';
+  try {
+    const permission = await Geolocation.requestPermissions();
+    if (permission.location !== 'granted' && permission.coarseLocation !== 'granted')
+      throw new Error('Bạn chưa cấp quyền vị trí.');
+    const fix = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    if (generation !== app.generation || !app.access || app.device?.deviceId !== selected.deviceId) return;
+    await api(`/api/devices/${encodeURIComponent(selected.deviceId)}/phone-reference`, 'PUT', {
+      latitude: fix.coords.latitude, longitude: fix.coords.longitude,
+      accuracy_m: fix.coords.accuracy, measured_at: new Date(fix.timestamp).toISOString(),
+      consent: true, co_located: true
+    });
+    $('phone-reference-state').textContent = 'Đã chia sẻ một lần; tự hết hạn sau 45 giây.';
+    await loadLocation();
+  } catch (error) {
+    $('phone-reference-state').textContent = error.status === 400 ?
+      'Vị trí quá cũ hoặc chưa phù hợp; hãy thử lại.' : `Không chia sẻ được vị trí: ${error.message || 'thiết bị không khả dụng'}`;
+  } finally {
+    if (app.device?.deviceId === selected.deviceId) $('phone-share').disabled = false;
+  }
+}
+
+async function revokePhoneReference(device = app.device, token = app.access) {
+  if (!device || device.type !== 'REAL' || device.role !== 'OWNER' || !token) return;
+  try {
+    await rawRequest(`/api/devices/${encodeURIComponent(device.deviceId)}/phone-reference`, 'DELETE', undefined, token);
+    if (app.device?.deviceId === device.deviceId) {
+      $('phone-reference-state').textContent = 'Đã thu hồi vị trí tham chiếu.';
+      await loadLocation();
+    }
+  } catch (_) { if (app.device?.deviceId === device.deviceId) $('phone-reference-state').textContent = 'Chưa thu hồi được; vị trí sẽ tự hết hạn.'; }
 }
 
 async function loadHistory() {
@@ -245,7 +343,8 @@ async function showIncident(eventId) {
       ['Mã sự kiện', row.event_id], ['Loại', row.type],
       ['Máy chủ đã lưu', formatTime(row.server_stored_at)],
       ['Người thân đã xác nhận', formatTime(row.caregiver_acknowledged_at)],
-      ['Gậy đã nhận phản hồi', row.command_state === 'APPLIED' ? 'Đã nhận' : row.command_state || 'Chưa có']
+      ['Gậy đã nhận phản hồi', row.command_state === 'APPLIED' ? 'Đã ghi nhận lệnh; không có nghĩa đã phát âm thanh' : row.command_state || 'Chưa có'],
+      ['Âm thanh trên gậy', row.voice_status === 'UNAVAILABLE' ? 'Không có loa trên gậy' : row.voice_status || 'Chưa có thông tin']
     ]) {
       const line = document.createElement('p');
       line.textContent = `${label}: ${value}`;
@@ -372,7 +471,16 @@ $('login-button').addEventListener('click', login);
 $('password').addEventListener('keydown', event => { if (event.key === 'Enter') login(); });
 $('logout-button').addEventListener('click', () => logout());
 $('device-select').addEventListener('change', () => {
+  const oldDevice = app.device;
+  app.generation++;
   app.device = app.devices.find(device => device.deviceId === $('device-select').value);
+  app.seenIncidents.delete(encodeURIComponent(app.device.deviceId));
+  if (app.marker && app.map) app.map.removeLayer(app.marker);
+  if (app.accuracy && app.map) app.map.removeLayer(app.accuracy);
+  app.marker = app.accuracy = null;
+  app.markerIsPhone = false;
+  $('location-note').textContent = 'Đang tải vị trí thiết bị đã chọn…';
+  revokePhoneReference(oldDevice, app.access);
   renderDevices();
   poll();
   go('overview');
@@ -381,5 +489,11 @@ $('history-load').addEventListener('click', loadHistory);
 $('incidents-load').addEventListener('click', loadIncidents);
 $('fence-save').addEventListener('click', saveFence);
 $('push-enable').addEventListener('click', enablePush);
+$('phone-share').addEventListener('click', sharePhoneReference);
+$('phone-revoke').addEventListener('click', () => revokePhoneReference());
+$('tts-enable').addEventListener('change', event => {
+  app.ttsEnabled = event.target.checked;
+  if (!app.ttsEnabled && 'speechSynthesis' in window) window.speechSynthesis.cancel();
+});
 document.querySelectorAll('nav button').forEach(button => button.addEventListener('click', () => go(button.dataset.screen)));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && app.access) poll(); });

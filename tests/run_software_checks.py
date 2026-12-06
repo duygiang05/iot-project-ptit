@@ -32,6 +32,7 @@ def main():
         ("MOBILE_BUILD", ["npm", "run", "build"], ROOT / "mobile"),
         ("FIRMWARE_V4", ["pio", "run", "-d", "firmware", "-e", "esp32dev", "-s"], ROOT),
         ("FIRMWARE_V5_MOCK", ["pio", "run", "-d", "firmware", "-e", "esp32dev_v5_mock", "-s"], ROOT),
+        ("FIRMWARE_V5_REAL", ["pio", "run", "-d", "firmware", "-e", "esp32dev_v5_real", "-s"], ROOT),
         ("AUDIO_MANIFEST", [sys.executable, "firmware/tools/check_audio_manifest.py"], ROOT),
     ]
     native = [
@@ -48,7 +49,8 @@ def main():
                                  *extras, "-o", str(binary)], ROOT))
         checks.append((test_id + "_RUN", [str(binary)], ROOT))
     if args.e2e:
-        for name in ("v5_auth_e2e", "v5_local_e2e", "v5_push_token_e2e", "v5_sequence_e2e"):
+        for name in ("v5_auth_e2e", "v5_local_e2e", "v5_push_token_e2e", "v5_sequence_e2e",
+                     "v5_phone_reference_e2e"):
             checks.append((name.upper(), [sys.executable, "-m", "tests." + name], ROOT))
     results = []
     for test_id, command, cwd in checks:

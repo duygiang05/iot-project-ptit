@@ -101,10 +101,12 @@ public class ReadApi {
             return result;
         }
         TelemetryRecord row = rows.get(0);
-        Instant fixTime = row.locationTimestamp != null ? row.locationTimestamp :
+        boolean missingRealV5Time = Integer.valueOf(5).equals(row.schemaVersion) &&
+                Boolean.FALSE.equals(row.simulated) && row.locationTimestamp == null;
+        Instant fixTime = missingRealV5Time ? null : row.locationTimestamp != null ? row.locationTimestamp :
                 row.deviceTimestamp != null ? row.deviceTimestamp : row.receivedAt;
-        long ageMs = Math.max(0, Duration.between(fixTime, Instant.now()).toMillis());
-        String source = ageMs > 30_000 || "LAST_KNOWN".equals(row.locationSource)
+        Long ageMs = fixTime == null ? null : Math.max(0, Duration.between(fixTime, Instant.now()).toMillis());
+        String source = ageMs == null || ageMs > 30_000 || "LAST_KNOWN".equals(row.locationSource)
                 ? "LAST_KNOWN" : row.locationSource == null ? "GNSS" : row.locationSource;
         result.put("source", source);
         result.put("latitude", row.latitude);

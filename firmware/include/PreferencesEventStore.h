@@ -5,7 +5,9 @@
 
 class PreferencesEventStore : public IEventStore {
  public:
-  bool begin() { return prefs_.begin("sc-v5-events", false); }
+  explicit PreferencesEventStore(const char* namespaceName = "sc-v5-events")
+      : namespaceName_(namespaceName) {}
+  bool begin() { return prefs_.begin(namespaceName_, false); }
   bool read(size_t slot, PendingEvent& event) override {
     char key[8]; keyFor(slot, key);
     if (prefs_.getBytesLength(key) != sizeof(event)) return false;
@@ -24,4 +26,5 @@ class PreferencesEventStore : public IEventStore {
     out[0] = 'e'; out[1] = static_cast<char>('0' + slot); out[2] = 0;
   }
   Preferences prefs_;
+  const char* namespaceName_;
 };

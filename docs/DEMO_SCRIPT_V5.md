@@ -23,3 +23,6 @@ This command was run successfully on 2026-12-06 against the ZTE 8050 and an alre
 8. Close with the test matrix, failures, actual metrics only, and remaining hardware/deployment work. Keep screenshots/logs free of credentials and private locations.
 
 Fallback material: local CLI logs from the isolated test DB and source diagrams. No video, phone receipt, physical alert or LTE transition has been recorded by this implementation.
+# Final defense scope correction
+
+Follow [FINAL_DEMO_QUICKSTART.md](FINAL_DEMO_QUICKSTART.md). Prefer REAL only after supervised bench evidence: select `cane-connect-01`, show real telemetry/local safety, distinguish fresh GNSS from optional `PHONE_LOCATION`, then demonstrate STORED → caregiver ACK → command ACK. If board/broker is unavailable, run the existing simulator with a visible SIMULATOR badge and state plainly that it is synthetic. Do not describe LTE, cane speech, Firebase handset receipt or indoor GNSS accuracy as achieved without corresponding test results. Never stage a real fall or blind-walking trial.

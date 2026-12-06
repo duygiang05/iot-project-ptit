@@ -1,0 +1,18 @@
+user backend
+topic read smartcane/+/telemetry
+topic read smartcane/+/events
+topic read smartcane/+/command-acks
+topic read smartcane/+/status
+topic write smartcane/+/event-acks
+topic write smartcane/+/commands
+
+user cane-connect-01
+topic write smartcane/cane-connect-01/telemetry
+topic write smartcane/cane-connect-01/events
+topic write smartcane/cane-connect-01/status
+topic write smartcane/cane-connect-01/command-acks
+topic read smartcane/cane-connect-01/event-acks
+topic read smartcane/cane-connect-01/commands
+
+user acl-negative-test
+topic readwrite smartcane/acl-negative-test/#

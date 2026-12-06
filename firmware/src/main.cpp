@@ -17,6 +17,12 @@
 #ifndef ENABLE_VOICE_MOCK
 #define ENABLE_VOICE_MOCK 0
 #endif
+#ifndef ENABLE_V5_REAL
+#define ENABLE_V5_REAL 0
+#endif
+#if ENABLE_V5_REAL && (!ENABLE_V5_PROTOCOL || ENABLE_VOICE_MOCK)
+#error REAL requires V5 protocol and cannot enable mock voice
+#endif
 #if ENABLE_V5_PROTOCOL
 #include <ArduinoJson.h>
 #include "OfflineEventQueue.h"
@@ -39,21 +45,30 @@
 #include "SafetyModule.h"
 #include "TelemetryData.h"
 
-static const char* DEVICE_ID = "cane-01";
-static const char* TELEMETRY_TOPIC = "smartcane/cane-01/telemetry";
-static const char* EVENT_TOPIC = "smartcane/cane-01/events";
-static const char* STATUS_TOPIC = "smartcane/cane-01/status";
-static const char* COMMAND_TOPIC = "smartcane/cane-01/commands";
+#if ENABLE_V5_REAL
+#define CANE_DEVICE_ID "cane-connect-01"
+#else
+#define CANE_DEVICE_ID "cane-01"
+#endif
+static const char* DEVICE_ID = CANE_DEVICE_ID;
+static const char* TELEMETRY_TOPIC = "smartcane/" CANE_DEVICE_ID "/telemetry";
+static const char* EVENT_TOPIC = "smartcane/" CANE_DEVICE_ID "/events";
+static const char* STATUS_TOPIC = "smartcane/" CANE_DEVICE_ID "/status";
+static const char* COMMAND_TOPIC = "smartcane/" CANE_DEVICE_ID "/commands";
 #if ENABLE_V5_PROTOCOL
-static const char* EVENT_ACK_TOPIC = "smartcane/cane-01/event-acks";
+static const char* EVENT_ACK_TOPIC = "smartcane/" CANE_DEVICE_ID "/event-acks";
+#if ENABLE_V5_REAL
+PreferencesEventStore eventStore("sc-v5-real");
+#else
 PreferencesEventStore eventStore;
+#endif
 OfflineEventQueue pendingEvents(eventStore);
 uint32_t lastEventRetry = 0;
 uint32_t telemetrySequence = 0;
 uint32_t retryOffset = 0;
 CommandGate commandGate;
 char lastStoredSosId[80] = {};
-static const char* COMMAND_ACK_TOPIC = "smartcane/cane-01/command-acks";
+static const char* COMMAND_ACK_TOPIC = "smartcane/" CANE_DEVICE_ID "/command-acks";
 #if ENABLE_VOICE_MOCK
 class SerialVoicePlayer : public IVoicePlayer {
  public:
@@ -227,7 +242,11 @@ void ensureWifi(uint32_t now) {
   if (WiFi.status() == WL_CONNECTED) return;
   if (lastWifiAttempt != 0 && now - lastWifiAttempt < RETRY_INTERVAL_MS) return;
   lastWifiAttempt = now;
+#if ENABLE_V5_REAL
+  Serial.println("[WIFI] Connecting to configured network...");
+#else
   Serial.printf("[WIFI] Connecting to %s...\n", WIFI_SSID);
+#endif
   WiFi.mode(WIFI_STA);
   // Abort a previous association attempt before applying the next one.
   // Repeated WiFi.begin() calls while the ESP32 is still associating cause
@@ -242,10 +261,23 @@ void ensureMqtt(uint32_t now) {
   if (WiFi.status() != WL_CONNECTED || mqtt.connected()) return;
   if (lastMqttAttempt != 0 && now - lastMqttAttempt < RETRY_INTERVAL_MS) return;
   lastMqttAttempt = now;
+#if ENABLE_V5_REAL
+  if (!MQTT_USERNAME[0] || !MQTT_PASSWORD[0] ||
+      !strcmp(MQTT_PASSWORD, "REPLACE_WITH_PRIVATE_PASSWORD")) {
+    static bool warned = false;
+    if (!warned) Serial.println("[MQTT] REAL credentials missing; local safety remains active");
+    warned = true;
+    return;
+  }
+#endif
 
   String clientId = String("smartcane-esp32-") + WiFi.macAddress();
   clientId.replace(":", "");
+#if ENABLE_V5_REAL
+  Serial.println("[MQTT] Connecting to configured demo broker...");
+#else
   Serial.printf("[MQTT] Connecting to %s:%d (Client: %s)...\n", MQTT_HOST, MQTT_PORT, clientId.c_str());
+#endif
   mqtt.setId(clientId.c_str());
 
   if (mqtt.connect(MQTT_HOST, MQTT_PORT)) {
@@ -337,10 +369,12 @@ void handleMqttCommand(uint32_t nowMs) {
     return;
   }
 #endif
+#if !ENABLE_V5_PROTOCOL
   Serial.printf("[MQTT COMMAND] topic=%s payload=%s\n", topic.c_str(), payload.c_str());
   if (topic == COMMAND_TOPIC && payload == "CANCEL_SOS") {
     safety.cancel(nowMs);
   }
+#endif
 }
 
 // ================= SAFETY EVENTS =================
@@ -365,7 +399,7 @@ void publishSafetyEvents() {
     char eventId[80];
     char payload[384];
     const uint32_t macSuffix = static_cast<uint32_t>(ESP.getEfuseMac() & 0xFFFFFFFF);
-    snprintf(eventId, sizeof(eventId), "cane-01-%08lX-%08lX-%lu",
+    snprintf(eventId, sizeof(eventId), "%s-%08lX-%08lX-%lu", DEVICE_ID,
              static_cast<unsigned long>(macSuffix),
              static_cast<unsigned long>(bootNonce),
              static_cast<unsigned long>(++eventCounter));
@@ -413,7 +447,7 @@ void publishSafetyEvents() {
     const uint32_t macSuffix = static_cast<uint32_t>(ESP.getEfuseMac() & 0xFFFFFFFF);
     // eventCounter resets after every reboot/upload. Include a random boot
     // nonce so the backend deduplication never drops a valid SOS after reset.
-    snprintf(eventId, sizeof(eventId), "cane-01-%08lX-%08lX-%lu",
+    snprintf(eventId, sizeof(eventId), "%s-%08lX-%08lX-%lu", DEVICE_ID,
              static_cast<unsigned long>(macSuffix),
              static_cast<unsigned long>(bootNonce),
              static_cast<unsigned long>(++eventCounter));
@@ -501,22 +535,34 @@ void publishTelemetry(uint32_t now) {
   const size_t used = strlen(json);
   if (used > 1 && json[used - 1] == '}') {
     json[used - 1] = 0;
-    char extra[224];
+    char extra[320];
     const bool fix = hasFreshGpsFix();
+    char measuredAt[36] = "null";
+    if (fix && gps.date.isValid() && gps.time.isValid() &&
+        gps.date.age() <= GPS_FIX_MAX_AGE_MS && gps.time.age() <= GPS_FIX_MAX_AGE_MS &&
+        gps.date.year() >= 2020 && gps.date.year() <= 2100) {
+      snprintf(measuredAt, sizeof(measuredAt), "\"%04u-%02u-%02uT%02u:%02u:%02uZ\"",
+          gps.date.year(), gps.date.month(), gps.date.day(),
+          gps.time.hour(), gps.time.minute(), gps.time.second());
+    }
     const unsigned satellites = gps.satellites.isValid() ? gps.satellites.value() : 0;
     const float hdop = gps.hdop.isValid() ? gps.hdop.hdop() : 0.0f;
     snprintf(extra, sizeof(extra),
       ",\"schema_version\":5,\"boot_id\":\"%08lX\",\"seq\":%lu,\"network_type\":\"WIFI\","
-      "\"location_source\":\"%s\",\"gps_satellites\":%u,\"gps_hdop\":%.2f,\"gps_fix_age_ms\":%lu}",
+      "\"location_source\":\"%s\",\"location_timestamp\":%s,\"gps_satellites\":%u,\"gps_hdop\":%.2f,\"gps_fix_age_ms\":%lu}",
       static_cast<unsigned long>(bootNonce), static_cast<unsigned long>(++telemetrySequence),
-      fix ? "GNSS" : "NONE", satellites, hdop,
+      fix ? "GNSS" : "NONE", measuredAt, satellites, hdop,
       fix ? static_cast<unsigned long>(gps.location.age()) : 0UL);
     if (used + strlen(extra) < sizeof(json)) strcat(json, extra);
     else { json[used - 1] = '}'; json[used] = 0; }
   }
 #endif
   const bool ok = publishMessage(TELEMETRY_TOPIC, json, 0);
+#if ENABLE_V5_REAL
+  Serial.printf("[TELEMETRY] %s device=%s\n", ok ? "OK" : "FAILED", DEVICE_ID);
+#else
   Serial.printf("[TELEMETRY] %s %s\n", ok ? "OK" : "FAILED", json);
+#endif
 }
 
 // ================= SETUP =================

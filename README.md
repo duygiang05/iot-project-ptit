@@ -24,3 +24,6 @@ Prototype project for an IoT cane with SOS and suspected cane-fall alerts. It is
 - Firmware sends `SOS`, `CANE_FALL_SUSPECTED`, `CANE_FALL_ALERT`, and `CANCEL` events at QoS 1. Offline event persistence is not implemented; local SOS/buzzer behavior still runs without Wi-Fi.
 - Distance, water, light, and GPS telemetry values remain placeholders for their module owners.
 - Record actual Wokwi, hardware, Telegram, and latency evidence in the D03–D07 report; do not mark unrun checks as passed.
+# Final local demo (F0–F8)
+
+The current final scope reuses only the midterm cane hardware. Start with [the Vietnamese quickstart](docs/FINAL_DEMO_QUICKSTART.md) and inspect [current acceptance status](docs/FINAL_ACCEPTANCE.md). `esp32dev_v5_real` identifies the existing board as `cane-connect-01`; simulator is a separate device and remains the fallback. The REAL broker needs a private, permitted LAN and credentials; the API, database and Android ADB reverse remain local. No VPS/domain, LTE or new voice module is required for this demo. Firmware and APK builds are software results; physical SOS/GNSS and phone location require separate observed tests. Do not apply DB migration to the original midterm database or push private secrets.

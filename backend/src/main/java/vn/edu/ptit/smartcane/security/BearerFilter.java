@@ -31,7 +31,8 @@ public class BearerFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         String path = request.getRequestURI();
-        if (!enabled || "OPTIONS".equals(request.getMethod()) ||
+        boolean phoneReference = path.matches("/api/devices/[^/]+/phone-reference");
+        if ((!enabled && !phoneReference) || "OPTIONS".equals(request.getMethod()) ||
                 path.equals("/api/auth/login") || path.equals("/api/auth/refresh") ||
                 path.equals("/api/health") || path.equals("/error")) {
             chain.doFilter(request, response);
@@ -54,7 +55,8 @@ public class BearerFilter extends OncePerRequestFilter {
                 return;
             }
             boolean writing = !List.of("GET", "HEAD").contains(request.getMethod());
-            boolean ownerRequired = path.endsWith("/geofence") || path.contains("/commands/");
+            boolean ownerRequired = path.endsWith("/geofence") || path.endsWith("/phone-reference") ||
+                    path.contains("/commands/");
             boolean allowed = !writing || "OWNER".equals(grant.role) ||
                     !ownerRequired && "CAREGIVER".equals(grant.role);
             if (!allowed) {

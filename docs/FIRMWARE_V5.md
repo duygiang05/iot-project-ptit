@@ -11,3 +11,8 @@ The V5 command gate accepts only a caregiver ACK for the most recently STORED SO
 `NetworkManager` is a pure software policy for choosing and retrying a preferred link through a fake adapter in native tests. It has no modem or Wi-Fi driver connection in the firmware build, so no LTE or failover result is claimed.
 
 Build and native test commands are in `TEST_PLAN_V5.md`. Board upload and bench testing require the actual board revision and supervised interface/power review in `hardware/COMPATIBILITY_MATRIX.md`.
+# F1/F2 REAL environment update
+
+Build `pio run -d firmware -e esp32dev_v5_real` for the unchanged midterm pin/sensor layout. This environment uses `cane-connect-01`, separate `sc-v5-real` NVS event storage, V5 ACK contract and `voice_status=UNAVAILABLE`; no LTE, audio or battery driver is enabled. V4 and V5 mock remain separate build targets. `WifiSecrets.h` is private and must hold the laptop's permitted Wi-Fi IPv4, port 1884 and the cane-specific broker username/password. Do not upload without board/version/power review and a supervised bench plan.
+
+When NEO-6M supplies fresh valid date and time, REAL V5 telemetry includes UTC `location_timestamp` from that GNSS sample. Otherwise it is null, and backend must not infer a fresh REAL location from MQTT receipt time. A successful firmware compile is software evidence only.

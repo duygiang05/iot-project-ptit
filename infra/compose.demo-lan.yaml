@@ -1,0 +1,11 @@
+name: smartcane-demo-lan
+services:
+  broker:
+    image: eclipse-mosquitto:2
+    ports:
+      - "${DEMO_LAN_IP:?Set the laptop Wi-Fi IPv4 address}:1884:1883"
+    volumes:
+      - ./mosquitto-demo.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto-demo.acl:/mosquitto/config/acl:ro
+      - ../tests/.state/mqtt-demo/passwords:/mosquitto/config/passwords:ro
+    restart: unless-stopped

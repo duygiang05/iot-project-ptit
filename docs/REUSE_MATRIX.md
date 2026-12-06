@@ -16,3 +16,6 @@ Baseline commit: `081f1176` on `final/connect-pro`. No percentage is assigned be
 | Push/auth/deployment | None | New | Fake/FCM adapter, bearer grants, templates | Auth and fake push-token E2E passed; real FCM receipt and VPS deployment untested | TBD |
 
 Once the team agrees on functional block weights, compute `sum(weights of retained or extended blocks) / sum(all weights)` and state the weighting method. Do not use line count as a proxy for functional reuse without justification. Giang/Tùng contributions should be filled by the group from actual commits and work records.
+# F0–F8 reuse note
+
+Reused unchanged: midterm GPIO/pin map, local safety and sensor loop, NEO-6M parser, V4 firmware target, simulator baseline, Spring Boot/MQTT/PostgreSQL, auth, geofence, SOS persistence/ACK, FCM outbox and Capacitor App shell. Added/adjusted: separate REAL ID/NVS/build, LAN broker ACL, demo provisioning, phone reference cache/API/UI, foreground incident alert and optional phone TTS. Deferred: LTE, direct cane voice, independent Wi-Fi positioning, production VPS/HTTPS and release delivery. Any reuse percentage is an estimate requiring an explicit counting method, not an observed outcome.

@@ -34,3 +34,6 @@ sequenceDiagram
 ```
 
 Location flow: GNSS FIX with coordinates → latest/history → geofence Haversine+dwell/hysteresis → transition alert. Stale/no fix has `NONE` or explicit last known; it never creates a fresh map point. Wi-Fi positioning provider is pending. Online status currently uses telemetry freshness, not full MQTT LWT status. The data model is described in `DATA_MODEL_V5.md`; actual entity relationships should be converted to an ERD after the migration is tested on a restored legacy database.
+# Final local scope addition
+
+REAL data path: midterm ESP32 (`cane-connect-01`) → authenticated LAN Mosquitto (`1884`, explicit laptop IPv4) → Spring Boot and isolated PostgreSQL → Android through loopback API/ADB reverse. Caregiver ACK returns through backend MQTT commands to the same REAL topic; `APPLIED` means firmware accepted the command, with cane voice `UNAVAILABLE`. SIM (`cane-connect-sim-01`) remains separate in registry, grants and test evidence. Phone reference is a separate short-lived API/memory cache, never telemetry, incident location, geofence input or online state. Android TTS is opt-in foreground feedback, not a speaker on the cane.

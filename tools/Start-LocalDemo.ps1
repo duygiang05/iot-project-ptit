@@ -1,6 +1,10 @@
 param(
     [string]$DatabaseName = 'smartcane_v5_agent_20261205',
-    [int]$Port = 8082
+    [int]$Port = 8082,
+    [ValidateSet('SIM', 'REAL')][string]$Mode = 'SIM',
+    [string]$BrokerHost = '127.0.0.1',
+    [int]$BrokerPort = 1883,
+    [string]$BrokerUser = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +17,9 @@ $api = "http://127.0.0.1:$Port"
 
 if ($DatabaseName -notmatch '^smartcane_[A-Za-z0-9_]+$' -or $DatabaseName -eq 'smartcane') {
     throw 'Only an isolated smartcane_* demo database is allowed.'
+}
+if ($Mode -eq 'REAL' -and ($BrokerHost -eq '127.0.0.1' -or !$BrokerUser)) {
+    throw 'REAL mode needs the private authenticated LAN broker host and username.'
 }
 if (-not (Test-Path -LiteralPath $credentialsPath)) {
     throw 'Missing ignored tests/.state/auth-test.json demo credentials.'
@@ -36,12 +43,26 @@ $compose = Join-Path $root 'infra/compose.yaml'
 $docker = Get-Command docker -ErrorAction Stop
 $running = @(& $docker.Source ps --format '{{.Names}}')
 if ($LASTEXITCODE -ne 0) { throw 'Docker Engine is unavailable. Open Docker Desktop first.' }
-if ('infra-postgres-1' -notin $running -or 'infra-mosquitto-1' -notin $running) {
-    & $docker.Source compose --env-file (Join-Path $root '.env') -f $compose up -d postgres mosquitto
+if ('infra-postgres-1' -notin $running -or ($Mode -eq 'SIM' -and 'infra-mosquitto-1' -notin $running)) {
+    $services = if ($Mode -eq 'SIM') { @('postgres', 'mosquitto') } else { @('postgres') }
+    & $docker.Source compose --env-file (Join-Path $root '.env') -f $compose up -d @services
     if ($LASTEXITCODE -ne 0) { throw 'Could not start local PostgreSQL and Mosquitto.' }
+}
+if ($Mode -eq 'REAL' -and 'smartcane-demo-lan-broker-1' -notin $running) {
+    throw 'Authenticated demo LAN broker is not running. Start infra/compose.demo-lan.yaml first.'
 }
 
 $startedBackend = $false
+if ($Mode -eq 'REAL' -and (Test-BackendHealth)) {
+    throw 'An API is already running on this port; verify and stop only that project process before REAL mode, then rerun.'
+}
+if ($Mode -eq 'REAL' -and -not $env:MQTT_PASSWORD) {
+    $privatePassword = Read-Host 'REAL broker backend password' -AsSecureString
+    $secretPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($privatePassword)
+    try { $env:MQTT_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($secretPointer) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($secretPointer) }
+}
+if ($Mode -eq 'REAL' -and -not $env:MQTT_PASSWORD) { throw 'Broker password is required.' }
 if (-not (Test-BackendHealth)) {
     if (-not (Test-Path -LiteralPath $jar)) {
         throw 'Backend JAR is missing. Build it from backend/ before starting the demo.'
@@ -51,7 +72,10 @@ if (-not (Test-BackendHealth)) {
     $env:DB_URL = "jdbc:postgresql://127.0.0.1:5433/$DatabaseName"
     $env:SERVER_PORT = [string]$Port
     $env:SERVER_ADDRESS = '127.0.0.1'
-    $env:MQTT_CLIENT_ID = 'smartcane-local-demo'
+    $env:MQTT_CLIENT_ID = "smartcane-local-demo-$Mode"
+    $env:MQTT_URL = "tcp://${BrokerHost}:$BrokerPort"
+    $env:MQTT_USERNAME = if ($Mode -eq 'REAL') { $BrokerUser } else { '' }
+    if ($Mode -eq 'SIM') { $env:MQTT_PASSWORD = '' }
     $env:SECURITY_ENABLED = 'true'
     $env:NOTIFICATION_PROVIDER = 'fake'
     $env:TELEGRAM_ENABLED = 'false'
@@ -88,8 +112,9 @@ try {
     $headers = @{ Authorization = "Bearer $($tokens.accessToken)" }
     try {
         $devices = @(Invoke-RestMethod -Uri "$api/api/devices" -Headers $headers -TimeoutSec 5)
-        if (@($devices | Where-Object { $_.deviceId -eq 'cane-connect-sim-01' }).Count -ne 1) {
-            throw 'The demo account does not have the simulator device grant.'
+        $expectedDeviceId = if ($Mode -eq 'REAL') { 'cane-connect-01' } else { 'cane-connect-sim-01' }
+        if (@($devices | Where-Object { $_.deviceId -eq $expectedDeviceId }).Count -ne 1) {
+            throw "The demo account does not have the $Mode device grant."
         }
     } finally {
         Invoke-RestMethod -Uri "$api/api/auth/logout" -Method Post -Body '{}' `
@@ -127,5 +152,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not open the Android app.' }
 
 Write-Host "LOCAL DEMO READY: $api, phone $serial, account $($credentials.login)"
 Write-Host 'Keep Docker Desktop, the backend process and USB connected.'
-Write-Host 'For live synthetic location: python -m simulator.virtual_cane --scenario gps_fix --duration 120'
+if ($Mode -eq 'SIM') { Write-Host 'For synthetic location: python -m simulator.virtual_cane --scenario gps_fix --duration 120' }
 if ($startedBackend) { Write-Host "Backend started as process $($process.Id)." }
