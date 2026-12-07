@@ -31,6 +31,11 @@ const state = {
   activeIncident: null,
   seenEvents: new Set(),
   lastProactiveAlert: {},
+  lastSpokenAt: 0,
+  lastActionSpeakAt: 0,
+  prevDark: null,
+  prevOnline: null,
+  currentMode: 'OUTDOOR',
   sse: null,
   pollTimer: null,
   geoTimer: null,
@@ -298,19 +303,28 @@ async function handleVoiceCommand(rawText) {
   }
 }
 
+function activeFrontLimit() {
+  if (state.currentMode === 'INDOOR') return 30;
+  if (state.currentMode === 'SILENT') return 50;
+  return 70;
+}
+
 function buildSpokenStatus() {
   if (!state.online || !state.telemetry) {
     return 'Gậy hiện chưa kết nối với máy chủ.';
   }
   const t = state.telemetry;
-  const parts = ['Gậy đang kết nối bình thường'];
-  if (t.distanceCm != null && t.distanceCm > 0 && t.distanceCm < 50) {
+  const limit = activeFrontLimit();
+  const modeText = state.currentMode === 'INDOOR' ? 'trong nhà' : state.currentMode === 'SILENT' ? 'yên tĩnh' : 'ngoài đường';
+  const parts = [`Gậy đang kết nối ở chế độ ${modeText}`];
+  if (t.distanceCm != null && t.distanceCm > 0 && t.distanceCm < limit) {
     parts.push(`có vật cản phía trước cách ${Math.round(t.distanceCm)} xăng ti mét`);
   } else {
     parts.push('phía trước thông thoáng');
   }
   if (t.downDistanceCm != null && t.downDistanceCm > 25) parts.push('chú ý có bậc sâu');
   if (t.tiltAngle != null && t.tiltAngle >= 45) parts.push(`gậy đang nghiêng ${Math.round(t.tiltAngle)} độ`);
+  if (t.lightLevel === 1) parts.push('trời đang tối');
   if (state.fence?.enabled) {
     if (state.fence.state === 'OUTSIDE') parts.push('bạn đang ở ngoài vùng an toàn');
     else if (state.fence.state === 'INSIDE') parts.push('bạn đang ở trong vùng an toàn');
@@ -318,15 +332,28 @@ function buildSpokenStatus() {
   return parts.join(', ') + '.';
 }
 
-/* ================= PROACTIVE VOICE ALERTS FOR BLIND USER ================= */
+/* ================= PROACTIVE & ACTION VOICE FEEDBACK ================= */
 
-function maybeProactiveSpeak(key, message, cooldownMs = 8000) {
-  if (!state.ttsEnabled || state.uiMode !== 'blind' || state.listening) return;
-  const now = Date.now();
-  if (now - (state.lastProactiveAlert[key] || 0) < cooldownMs) return;
-  state.lastProactiveAlert[key] = now;
+function speakAction(message) {
+  if (!message) return;
   $('voice-reply').textContent = message;
-  speak(message, false);
+  state.lastActionSpeakAt = Date.now();
+  state.lastSpokenAt = Date.now();
+  if (state.ttsEnabled && !state.listening) {
+    speak(message, true);
+  }
+}
+
+function maybeProactiveSpeak(key, message, cooldownMs = 6000, urgent = false) {
+  if (!state.ttsEnabled || state.listening) return false;
+  const now = Date.now();
+  if (!urgent && now - state.lastSpokenAt < 3500) return false;
+  if (now - (state.lastProactiveAlert[key] || 0) < cooldownMs) return false;
+  state.lastProactiveAlert[key] = now;
+  state.lastSpokenAt = now;
+  $('voice-reply').textContent = message;
+  speak(message, urgent);
+  return true;
 }
 
 /* ================= 2-WAY COMMANDS ================= */
@@ -335,7 +362,10 @@ async function sendFindCane(silent = false) {
   const id = encodeURIComponent(state.deviceId);
   await api(`/api/devices/${id}/commands/find-cane`, 'POST', { duration_s: 10 });
   vibrateShort(70);
-  if (!silent) showToast('Đang gọi gậy kêu còi và nháy đèn…');
+  if (!silent) {
+    showToast('Đang gọi gậy kêu còi và nháy đèn…');
+    speakAction('Đang gọi gậy kêu còi và nháy đèn.');
+  }
 }
 
 async function sendCaneMode(mode, silent = false) {
@@ -343,8 +373,13 @@ async function sendCaneMode(mode, silent = false) {
   await api(`/api/devices/${id}/commands/mode`, 'POST', { mode });
   updateModeUI(mode);
   vibrateShort(50);
-  const label = mode === 'INDOOR' ? 'Trong nhà' : mode === 'SILENT' ? 'Yên tĩnh (Chỉ rung)' : 'Ngoài đường';
-  if (!silent) showToast(`Đã chuyển chế độ: ${label}`);
+  const label = mode === 'INDOOR' ? 'Trong nhà, ngưỡng 30 xăng ti mét'
+    : mode === 'SILENT' ? 'Yên tĩnh, chỉ rung tay cầm'
+    : 'Ngoài đường, ngưỡng 70 xăng ti mét';
+  if (!silent) {
+    showToast(`Đã chuyển chế độ: ${mode === 'INDOOR' ? 'Trong nhà' : mode === 'SILENT' ? 'Yên tĩnh' : 'Ngoài đường'}`);
+    speakAction(`Đã chuyển sang chế độ ${label}.`);
+  }
 }
 
 async function sendLedMode(led, silent = false) {
@@ -352,8 +387,13 @@ async function sendLedMode(led, silent = false) {
   await api(`/api/devices/${id}/commands/led`, 'POST', { led });
   updateLedUI(led);
   vibrateShort(40);
-  const label = led === 'ON' ? 'Bật đèn' : led === 'OFF' ? 'Tắt đèn' : 'Tự động';
-  if (!silent) showToast(`Đèn gậy: ${label}`);
+  const msg = led === 'ON' ? 'Đã bật đèn định vị trên gậy.'
+    : led === 'OFF' ? 'Đã tắt đèn trên gậy.'
+    : 'Đã chuyển đèn sang chế độ tự động.';
+  if (!silent) {
+    showToast(msg);
+    speakAction(msg);
+  }
 }
 
 async function sendReassure() {
@@ -365,6 +405,7 @@ async function sendReassure() {
   state.activeIncident = null;
   vibrateShort(80);
   showToast('Đã gửi tín hiệu trấn an xuống gậy');
+  speakAction('Đã gửi tín hiệu trấn an xuống gậy.');
   loadIncidents();
 }
 
@@ -375,7 +416,10 @@ async function sendCancelSos(silent = false) {
   $('alert-banner').hidden = true;
   state.activeIncident = null;
   vibrateShort(60);
-  if (!silent) showToast('Đã tắt còi báo động trên gậy');
+  if (!silent) {
+    showToast('Đã tắt còi báo động trên gậy');
+    speakAction('Đã tắt còi báo động trên gậy.');
+  }
 }
 
 async function triggerVoiceSos() {
@@ -393,6 +437,7 @@ async function triggerVoiceSos() {
 
 function updateModeUI(mode) {
   if (!mode) return;
+  state.currentMode = mode;
   const label = mode === 'INDOOR' ? 'Trong nhà' : mode === 'SILENT' ? 'Yên tĩnh' : 'Ngoài đường';
   $('cg-mode-badge').textContent = label;
   document.querySelectorAll('[data-cane-mode]').forEach(btn => {
@@ -408,7 +453,12 @@ function updateLedUI(led) {
 }
 
 function renderOnline(online) {
-  state.online = !!online;
+  const next = !!online;
+  if (state.prevOnline !== null && state.prevOnline !== next) {
+    maybeProactiveSpeak('conn', next ? 'Gậy đã kết nối lại.' : 'Đã mất kết nối với gậy.', 8000, false);
+  }
+  state.prevOnline = next;
+  state.online = next;
   $('conn-dot').classList.toggle('online', state.online);
   $('cg-online').textContent = state.online ? 'Đang hoạt động' : 'Ngoại tuyến';
   $('blind-conn-text').textContent = state.online ? 'Gậy đang kết nối' : 'Chưa kết nối gậy';
@@ -421,6 +471,10 @@ function renderTelemetry(raw) {
   state.telemetry = t;
   renderOnline(true);
 
+  if (t.caneMode) updateModeUI(t.caneMode);
+  if (t.ledMode) updateLedUI(t.ledMode);
+
+  const limit = activeFrontLimit();
   const front = t.distanceCm;
   const down = t.downDistanceCm;
   const tilt = t.tiltAngle ?? raw.tiltAngle ?? raw.tilt_angle;
@@ -428,20 +482,21 @@ function renderTelemetry(raw) {
   const ledOn = !!t.ledOn;
   const fallWarning = !!t.fallWarning;
 
+  const frontDanger = front != null && front > 0 && front < limit;
+  const downDanger = down != null && down > 25;
+  const tiltDanger = tilt != null && tilt >= 45;
+
   $('val-front').textContent = front != null && front > 0 ? `${Math.round(front)} cm` : 'Thông thoáng';
-  $('card-front').className = 'sensor-item' + (front != null && front > 0 && front < 50 ? ' warn' : '');
+  $('card-front').className = 'sensor-item' + (frontDanger ? ' warn' : '');
 
   $('val-down').textContent = down != null && down > 0 ? `${Math.round(down)} cm` : 'Bình thường';
-  $('card-down').className = 'sensor-item' + (down != null && down > 25 ? ' danger' : '');
+  $('card-down').className = 'sensor-item' + (downDanger ? ' danger' : '');
 
   $('val-tilt').textContent = tilt != null ? `${Number(tilt).toFixed(1)}°` : '—';
-  $('card-tilt').className = 'sensor-item' + (fallWarning || (tilt != null && tilt >= 70) ? ' danger' : tilt != null && tilt >= 45 ? ' warn' : '');
+  $('card-tilt').className = 'sensor-item' + (fallWarning || (tilt != null && tilt >= 70) ? ' danger' : tiltDanger ? ' warn' : '');
 
   $('val-light').textContent = ledOn ? (isDark ? 'Trời tối · Đèn bật' : 'Đèn đang bật') : (isDark ? 'Trời tối' : 'Đủ sáng');
   $('card-light').className = 'sensor-item' + (isDark ? ' warn' : '');
-
-  if (t.caneMode) updateModeUI(t.caneMode);
-  if (t.ledMode) updateLedUI(t.ledMode);
 
   if (raw.latitude != null && raw.longitude != null && !state.phoneFix) {
     state.location = {
@@ -454,9 +509,23 @@ function renderTelemetry(raw) {
     updateMapMarker();
   }
 
-  // Proactive voice feedback for visually impaired user
-  if (down != null && down > 25) maybeProactiveSpeak('down', 'Chú ý, có bậc sâu phía trước!', 7000);
-  if (fallWarning) maybeProactiveSpeak('fall', 'Gậy đang nghiêng mạnh, hãy dựng thẳng hoặc bấm nút để hủy.', 6000);
+  // Full prioritized Vietnamese voice alerts (obstacles, drop, tilt, fall, dark)
+  if (fallWarning) {
+    maybeProactiveSpeak('fall', 'Cảnh báo, gậy đang bị nghiêng mạnh, hãy dựng thẳng hoặc bấm nút để hủy!', 5500, true);
+  } else if (frontDanger && downDanger) {
+    maybeProactiveSpeak('combo', `Chú ý, có vật cản phía trước cách ${Math.round(front)} xăng ti mét và bậc sâu!`, 5500, false);
+  } else if (frontDanger) {
+    maybeProactiveSpeak('front', `Chú ý, vật cản phía trước cách ${Math.round(front)} xăng ti mét!`, 5500, false);
+  } else if (downDanger) {
+    maybeProactiveSpeak('down', 'Chú ý, có bậc sâu phía trước!', 6000, false);
+  } else if (tiltDanger) {
+    maybeProactiveSpeak('tilt', `Chú ý, gậy đang bị nghiêng ${Math.round(tilt)} độ.`, 7000, false);
+  }
+
+  if (state.prevDark === false && isDark) {
+    maybeProactiveSpeak('dark', 'Trời đang tối, đèn định vị đã bật.', 20000, false);
+  }
+  state.prevDark = isDark;
 }
 
 function handleIncomingIncident(incident, isLive = true) {
@@ -470,6 +539,7 @@ function handleIncomingIncident(incident, isLive = true) {
     stopEmergencyAlarm();
     $('alert-banner').hidden = true;
     state.activeIncident = null;
+    speakAction('Đã tắt báo động an toàn.');
     loadIncidents();
     return;
   }
@@ -493,12 +563,35 @@ function handleIncomingIncident(incident, isLive = true) {
   $('alert-banner').hidden = false;
 
   if (state.uiMode === 'blind') {
-    if (isGeo) speak('Cảnh báo, bạn vừa đi ra khỏi vùng an toàn!', true);
+    if (isSos) speakAction('Đã kích hoạt tín hiệu khẩn cấp SOS, đang gửi tới người thân!');
+    else if (isFall) speakAction('Cảnh báo gậy bị đổ! Đã gửi tín hiệu khẩn cấp tới người thân!');
+    else if (isGeo) speakAction('Cảnh báo, bạn vừa đi ra khỏi vùng an toàn!');
   } else {
     triggerEmergencyAlarm(title, desc);
   }
   loadIncidents();
   if (isGeo) loadGeofence();
+}
+
+function handleRemoteCommandEvent(cmd) {
+  if (!cmd || !cmd.type) return;
+  // Avoid double-speaking on the same phone that just tapped the button
+  if (Date.now() - state.lastActionSpeakAt < 2500) return;
+  if (cmd.type === 'FIND_CANE') {
+    speakAction('Đang phát tín hiệu tìm gậy.');
+  } else if (cmd.type === 'SET_MODE') {
+    updateModeUI(cmd.mode);
+    const label = cmd.mode === 'INDOOR' ? 'trong nhà' : cmd.mode === 'SILENT' ? 'yên tĩnh, chỉ rung' : 'ngoài đường';
+    speakAction(`Gậy đã chuyển sang chế độ ${label}.`);
+  } else if (cmd.type === 'SET_LED') {
+    updateLedUI(cmd.led);
+    const msg = cmd.led === 'ON' ? 'Đèn định vị đã bật.' : cmd.led === 'OFF' ? 'Đèn định vị đã tắt.' : 'Đèn đã chuyển sang chế độ tự động.';
+    speakAction(msg);
+  } else if (cmd.type === 'CANCEL_SOS') {
+    stopEmergencyAlarm();
+    $('alert-banner').hidden = true;
+    speakAction('Báo động SOS đã được tắt.');
+  }
 }
 
 function handleReassuranceEvent() {
@@ -541,6 +634,9 @@ function connectLive() {
       } catch (_) {}
     });
     es.addEventListener('reassurance', () => handleReassuranceEvent());
+    es.addEventListener('command', ev => {
+      try { handleRemoteCommandEvent(JSON.parse(ev.data)); } catch (_) {}
+    });
     es.onerror = () => { /* EventSource reconnects automatically; poll keeps state fresh */ };
     state.sse = es;
   } catch (_) {}
@@ -763,6 +859,7 @@ async function saveGeofence() {
     state.fence = saved;
     await loadGeofence();
     showToast('Đã lưu vùng an toàn');
+    speakAction(saved.enabled ? `Đã bật vùng an toàn bán kính ${Math.round(saved.radiusM)} mét.` : 'Đã tắt vùng an toàn.');
   } catch (_) {
     showToast('Không lưu được vùng an toàn');
   }
