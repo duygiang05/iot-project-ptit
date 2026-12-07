@@ -298,8 +298,8 @@ function buildSpokenStatus() {
   } else {
     parts.push('phía trước thông thoáng');
   }
-  if (t.waterDetected) parts.push('phát hiện có nước phía trước');
   if (t.downDistanceCm != null && t.downDistanceCm > 25) parts.push('chú ý có bậc sâu');
+  if (t.tiltAngle != null && t.tiltAngle >= 45) parts.push(`gậy đang nghiêng ${Math.round(t.tiltAngle)} độ`);
   if (state.fence?.enabled) {
     if (state.fence.state === 'OUTSIDE') parts.push('bạn đang ở ngoài vùng an toàn');
     else if (state.fence.state === 'INSIDE') parts.push('bạn đang ở trong vùng an toàn');
@@ -405,14 +405,17 @@ function renderOnline(online) {
 
 function renderTelemetry(raw) {
   if (!raw) return;
-  const t = typeof SmartCaneShared !== 'undefined' ? SmartCaneShared.telemetry(raw) : raw;
-  state.telemetry = { ...raw, ...t };
+  const mapped = typeof SmartCaneShared !== 'undefined' ? SmartCaneShared.telemetry(raw) : raw;
+  const t = { ...raw, ...mapped };
+  state.telemetry = t;
   renderOnline(true);
 
   const front = t.distanceCm;
   const down = t.downDistanceCm;
-  const tilt = t.tiltAngle;
-  const water = !!t.waterDetected;
+  const tilt = t.tiltAngle ?? raw.tiltAngle ?? raw.tilt_angle;
+  const isDark = t.lightLevel === 1;
+  const ledOn = !!t.ledOn;
+  const fallWarning = !!t.fallWarning;
 
   $('val-front').textContent = front != null && front > 0 ? `${Math.round(front)} cm` : 'Thông thoáng';
   $('card-front').className = 'sensor-item' + (front != null && front > 0 && front < 50 ? ' warn' : '');
@@ -420,14 +423,14 @@ function renderTelemetry(raw) {
   $('val-down').textContent = down != null && down > 0 ? `${Math.round(down)} cm` : 'Bình thường';
   $('card-down').className = 'sensor-item' + (down != null && down > 25 ? ' danger' : '');
 
-  $('val-water').textContent = water ? 'Có nước' : 'Khô ráo';
-  $('card-water').className = 'sensor-item' + (water ? ' danger' : '');
+  $('val-tilt').textContent = tilt != null ? `${Number(tilt).toFixed(1)}°` : '—';
+  $('card-tilt').className = 'sensor-item' + (fallWarning || (tilt != null && tilt >= 70) ? ' danger' : tilt != null && tilt >= 45 ? ' warn' : '');
 
-  $('val-tilt').textContent = tilt != null ? `${Math.round(tilt)}°` : '—';
-  $('card-tilt').className = 'sensor-item' + (tilt != null && tilt >= 45 ? ' warn' : '');
+  $('val-light').textContent = ledOn ? (isDark ? 'Trời tối · Đèn bật' : 'Đèn đang bật') : (isDark ? 'Trời tối' : 'Đủ sáng');
+  $('card-light').className = 'sensor-item' + (isDark ? ' warn' : '');
 
-  if (raw.caneMode) updateModeUI(raw.caneMode);
-  if (raw.ledMode) updateLedUI(raw.ledMode);
+  if (t.caneMode) updateModeUI(t.caneMode);
+  if (t.ledMode) updateLedUI(t.ledMode);
 
   if (raw.latitude != null && raw.longitude != null && !state.phoneFix) {
     state.location = {
@@ -441,9 +444,8 @@ function renderTelemetry(raw) {
   }
 
   // Proactive voice feedback for visually impaired user
-  if (water) maybeProactiveSpeak('water', 'Chú ý, có nước phía trước!', 9000);
   if (down != null && down > 25) maybeProactiveSpeak('down', 'Chú ý, có bậc sâu phía trước!', 7000);
-  if (t.fallWarning) maybeProactiveSpeak('fall', 'Gậy đang nghiêng mạnh, hãy dựng thẳng hoặc bấm nút để hủy.', 6000);
+  if (fallWarning) maybeProactiveSpeak('fall', 'Gậy đang nghiêng mạnh, hãy dựng thẳng hoặc bấm nút để hủy.', 6000);
 }
 
 function handleIncomingIncident(incident, isLive = true) {
