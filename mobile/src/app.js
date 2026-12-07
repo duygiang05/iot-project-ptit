@@ -138,14 +138,18 @@ function stopEmergencyAlarm() {
   }
 }
 
-function dialEmergency() {
+function dialEmergency(direct = false) {
   if (!state.phone) {
-    showToast('Vui lòng nhập SĐT khẩn cấp trong Cài đặt');
-    switchTab('tab-settings');
+    if (state.uiMode === 'blind') {
+      replyVoice('Chưa cài đặt số điện thoại người thân.');
+    } else {
+      showToast('Vui lòng nhập SĐT khẩn cấp trong Cài đặt');
+      switchTab('tab-settings');
+    }
     return;
   }
   if (isNative) {
-    VoiceAssistant.dialPhone({ phone: state.phone }).catch(() => {});
+    VoiceAssistant.dialPhone({ phone: state.phone, direct: direct === true }).catch(() => {});
   } else {
     window.location.href = `tel:${encodeURIComponent(state.phone)}`;
   }
@@ -277,10 +281,17 @@ async function handleVoiceCommand(rawText) {
     } else if (norm.includes('huy bao dong') || norm.includes('tat bao dong') || norm.includes('toi an toan') || norm.includes('tat coi')) {
       await sendCancelSos(true);
       replyVoice('Đã tắt báo động.');
+    } else if (norm.includes('goi nguoi than') || norm.includes('goi dien') || norm.includes('goi ve nha') || norm.includes('goi cho nguoi nha')) {
+      if (!state.phone) {
+        replyVoice('Chưa cài đặt số điện thoại người thân.');
+      } else {
+        replyVoice('Đang gọi cho người thân.');
+        setTimeout(() => dialEmergency(true), 900);
+      }
     } else if (norm.includes('trang thai') || norm.includes('kiem tra') || norm.includes('phia truoc') || norm.includes('o dau') || norm.includes('vung an toan')) {
       replyVoice(buildSpokenStatus());
     } else {
-      replyVoice('Chưa rõ lệnh. Hãy nói: Tìm gậy, Trong nhà, Yên tĩnh, Bật đèn, Trạng thái, hoặc Cứu tôi.');
+      replyVoice('Chưa rõ lệnh. Hãy nói: Tìm gậy, Trong nhà, Yên tĩnh, Bật đèn, Gọi người thân, Trạng thái, hoặc Cứu tôi.');
     }
   } catch (_) {
     replyVoice('Chưa kết nối được với máy chủ của gậy.');

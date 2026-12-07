@@ -57,7 +57,8 @@ import java.util.concurrent.Executors;
     name = "VoiceAssistant",
     permissions = {
         @Permission(alias = "microphone", strings = { Manifest.permission.RECORD_AUDIO }),
-        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS }),
+        @Permission(alias = "phone", strings = { Manifest.permission.CALL_PHONE })
     }
 )
 public class VoiceAssistantPlugin extends Plugin {
@@ -319,10 +320,43 @@ public class VoiceAssistantPlugin extends Plugin {
             call.reject("Thiếu số điện thoại");
             return;
         }
-        Intent intent = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(phone)));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        getContext().startActivity(intent);
+        boolean direct = Boolean.TRUE.equals(call.getBoolean("direct", false));
+        if (direct) {
+            if (getPermissionState("phone") != PermissionState.GRANTED) {
+                requestPermissionForAlias("phone", call, "phonePermissionCallback");
+                return;
+            }
+            launchPhoneIntent(phone, true);
+            call.resolve();
+            return;
+        }
+        launchPhoneIntent(phone, false);
         call.resolve();
+    }
+
+    @PermissionCallback
+    private void phonePermissionCallback(PluginCall call) {
+        String phone = call.getString("phone", "").trim();
+        if (phone.isEmpty()) {
+            call.reject("Thiếu số điện thoại");
+            return;
+        }
+        boolean granted = getPermissionState("phone") == PermissionState.GRANTED;
+        launchPhoneIntent(phone, granted);
+        call.resolve();
+    }
+
+    private void launchPhoneIntent(String phone, boolean directCall) {
+        String action = directCall ? Intent.ACTION_CALL : Intent.ACTION_DIAL;
+        Intent intent = new Intent(action, Uri.parse("tel:" + Uri.encode(phone)));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            getContext().startActivity(intent);
+        } catch (SecurityException ex) {
+            Intent fallback = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(phone)));
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(fallback);
+        }
     }
 
     @PluginMethod
